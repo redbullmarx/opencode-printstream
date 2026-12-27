@@ -1,0 +1,99 @@
+id = "printstream-ui"
+name = "Printstream UI // 01"
+version = "1.0.0"
+contract = "1.23"
+description = "Printstream tactical monochrome + live PEARLESCENT_6 WGSL shaders, vector canvas, HUD, and OpenCode UI extensibility lab."
+entry = "init.js"
+app = "app.js"
+os = ["macos", "windows", "linux", "web"]
+capabilities = ["shaders", "windows", "embeds", "server-rpc"]
+license = "MIT"
+homepage = "https://github.com/redbullmarx/opencode-printstream"
+
+[[stores]]
+name = "shader-preset"
+scope = "global"
+
+[[stores]]
+name = "shader-target"
+scope = "global"
+
+[[stores]]
+name = "shader-intensity"
+scope = "global"
+
+[[stores]]
+name = "shader-speed"
+scope = "global"
+
+[[stores]]
+name = "shader-edge"
+scope = "global"
+
+[[stores]]
+name = "shader-dots"
+scope = "global"
+
+[[stores]]
+name = "shader-rail"
+scope = "global"
+
+[[stores]]
+name = "color-filter"
+scope = "global"
+
+[[stores]]
+name = "overlay-marks"
+scope = "global"
+
+[[stores]]
+name = "chrome-top"
+scope = "global"
+
+[[stores]]
+name = "chrome-bottom"
+scope = "global"
+
+[[stores]]
+name = "chrome-extras"
+scope = "global"
+
+[[stores]]
+name = "chrome-sidebar-footer"
+scope = "global"
+
+[[stores]]
+name = "audio-enabled"
+scope = "global"
+
+[[stores]]
+name = "app-action"
+scope = "global"
+
+[[settings_search]]
+id = "settings-shader-preset"
+page = "printstream"
+title = "PEARLESCENT_6 shader"
+description = "Choose the live shader preset, target surface, sheen intensity, sweep speed, edge glint, proof-sheet dots and prism rail."
+keywords = "printstream shader wgsl pearlescent 6 clearcoat subtle off edge glint dots rail holo iridescent film sweep"
+
+[[settings_search]]
+id = "settings-theme-polarity"
+page = "printstream"
+title = "Theme polarity (WHITE_1 / BLACK_0)"
+description = "Flip between WHITE_1 pearl light and BLACK_0 void dark."
+keywords = "printstream theme polarity white1 black0 light dark mode scheme monochrome appearance"
+
+[[settings_search]]
+id = "settings-tactical-hud"
+page = "printstream"
+title = "Tactical HUD"
+description = "Show or hide the tactical HUD, overlay marks, prism rail and chrome marks."
+keywords = "printstream hud overlay marks crosshair chrome rail barcode tactical telemetry"
+
+[[settings_search]]
+id = "settings-audio-enabled"
+page = "printstream"
+title = "Interface audio"
+description = "Enable or mute Printstream interface audio cues."
+keywords = "printstream audio sound mute cues clicks volume"

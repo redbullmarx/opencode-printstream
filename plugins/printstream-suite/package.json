@@ -1,0 +1,38 @@
+{
+  "name": "opencode-printstream-suite",
+  "version": "1.0.0",
+  "description": "Printstream tactical monochrome + PEARLESCENT_6 UI extensibility suite for OpenCode V2 (Rune Desktop, OpenTUI, and server RPC).",
+  "license": "MIT",
+  "homepage": "https://github.com/redbullmarx/opencode-printstream",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/redbullmarx/opencode-printstream.git",
+    "directory": "plugins/printstream-suite"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opentui",
+    "rune",
+    "printstream",
+    "theme",
+    "wgsl"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": ["src", "gui"],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  }
+}

@@ -1,0 +1,12 @@
+.DS_Store
+**/.DS_Store
+node_modules/
+dist/
+coverage/
+tmp/
+*.log
+*.tsbuildinfo
+.env
+.env.*
+.vscode/
+.idea/
