@@ -69,7 +69,7 @@ After installing, in **OpenCode (Rune)**:
 
 ## Verification
 
-Run the zero-dependency verification suite (themes, WCAG AA contrast, Rune bundle limits, `plugin.toml` contract, pure-module unit tests, mock Rune host smoke tests, SVG/WGSL/locale audits, TypeScript transpilation via Bun when available, preset/slot parity, and repo hygiene):
+Run the zero-dependency verification suite (themes, WCAG AA contrast, Rune bundle limits, `plugin.toml` contract, ES2021 safety, pure-module unit tests, mock Rune host smoke tests, SVG/WGSL/locale audits, TypeScript transpilation via Bun when available, preset/slot parity, secret/path leak hygiene, and an isolated installer smoke test):
 
 ```sh
 node scripts/verify.mjs
@@ -96,7 +96,8 @@ sh -n scripts/install.sh
 ├── AGENTS.md
 ├── LICENSE
 ├── opencode.jsonc
-└── README.md
+├── README.md
+└── SECURITY.md
 ```
 
 ## Notes

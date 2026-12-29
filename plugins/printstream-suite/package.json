@@ -9,6 +9,9 @@
     "url": "https://github.com/redbullmarx/opencode-printstream.git",
     "directory": "plugins/printstream-suite"
   },
+  "bugs": {
+    "url": "https://github.com/redbullmarx/opencode-printstream/issues"
+  },
   "keywords": [
     "opencode",
     "opencode-plugin",

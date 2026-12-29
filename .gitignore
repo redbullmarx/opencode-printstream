@@ -1,12 +1,46 @@
+# OS metadata
 .DS_Store
 **/.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
+
+# Dependencies & build output
 node_modules/
 dist/
 coverage/
 tmp/
+.tmp/
+.cache/
 *.log
 *.tsbuildinfo
+*.tmp
+*.bak
+*.orig
+
+# Secrets, credentials & local env
 .env
 .env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.secret
+.npmrc
+.netrc
+
+# Editor & local agent scratch
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
+.claude/
+.gemini/
+.cursor/
+.windsurf/
+AGENTS.local.md
+CLAUDE.local.md

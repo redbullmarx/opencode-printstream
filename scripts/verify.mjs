@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { execFileSync } from "node:child_process";
@@ -447,10 +448,24 @@ check("plugin.toml contract 1.23 validation and store/settings sync", () => {
 // ── 6. GUI JS syntax checks (CommonJS wrap) ──────────────────────────────────
 
 check("GUI JS files parse as valid CommonJS", () => {
+  const forbidden = [
+    ["Object.hasOwn", /\bObject\.hasOwn\s*\(/],
+    [".at()", /\.at\s*\(/],
+    ["structuredClone", /\bstructuredClone\s*\(/],
+    ["eval()", /\beval\s*\(/],
+    ["new Function()", /\bnew\s+Function\s*\(/],
+    [
+      "Node builtin require",
+      /\brequire\s*\(\s*["'](?:node:|fs|path|os|child_process|crypto|http|https|net|url|vm)["']\s*\)/,
+    ],
+  ];
   for (const file of fs.readdirSync(GUI_DIR).filter((f) => f.endsWith(".js"))) {
     const full = path.join(GUI_DIR, file);
     const src = fs.readFileSync(full, "utf8");
     new vm.Script(`(function(exports, require, module) {\n${src}\n})`, { filename: full });
+    for (const [label, re] of forbidden) {
+      assert.ok(!re.test(src), `${file}: disallowed ES2021+/unsafe construct (${label})`);
+    }
   }
 });
 
@@ -956,6 +971,9 @@ check("SVG icons sanitized, sized, and all code refs resolve", () => {
     assert.ok(!/<script\b/i.test(svg), `${f}: <script> not allowed`);
     assert.ok(!/javascript:/i.test(svg), `${f}: javascript: URL not allowed`);
     assert.ok(!/https?:\/\/(?!www\.w3\.org\/2000\/svg)/i.test(svg), `${f}: external URL not allowed`);
+    assert.ok(!/\bon[a-z]+\s*=/i.test(svg), `${f}: inline event handler not allowed`);
+    assert.ok(!/<(?:foreignObject|iframe|embed|object|style)\b/i.test(svg), `${f}: disallowed SVG element`);
+    assert.ok(!/\bdata:/i.test(svg), `${f}: data: URI not allowed`);
     iconFiles.add(f.replace(/\.svg$/, ""));
   }
   const combined =
@@ -1039,19 +1057,160 @@ check("TypeScript/TSX syntax (bun) and cross-surface preset/slot parity", () => 
   }
 });
 
-// ── 13. Public-repo hygiene ──────────────────────────────────────────────────
+// ── 13. Public-repo hygiene, path & secret leak scan ─────────────────────────
 
-check("Public-repo hygiene (no .DS_Store or local machine paths)", () => {
-  const selfRel = path.join("scripts", "verify.mjs");
+check("Public-repo hygiene, path & secret leak scan", () => {
+  const forbiddenSegments = new Set([
+    ".vscode",
+    ".idea",
+    ".claude",
+    ".gemini",
+    ".cursor",
+    ".windsurf",
+  ]);
+  const forbiddenNames = new Set([
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    ".env",
+    ".npmrc",
+    ".netrc",
+    "AGENTS.local.md",
+    "CLAUDE.local.md",
+  ]);
+  const forbiddenExtRe = /\.(?:pem|key|p12|pfx|crt|secret|swp|swo)$/i;
+  const leakPatterns = [
+    ["Local macOS user path", new RegExp("/" + "Users/", "i")],
+    ["Local Linux user path", new RegExp("/" + "home/", "i")],
+    ["Local Windows user path", new RegExp("[A-Za-z]:[/\\\\]" + "Users[/\\\\]", "i")],
+    ["UNC network share path", new RegExp("\\\\\\\\[A-Za-z0-9._-]+\\\\[A-Za-z0-9._-]+")],
+    [
+      "Local system/temp/Homebrew path",
+      new RegExp(
+        "/" +
+          "(?:Volumes|private/var|var/folders|opt/homebrew|usr/local/Cellar|Library/Application Support)/"
+      ),
+    ],
+    ["Local macOS Library home path", new RegExp("~/" + "Library/")],
+    ["Local file URI", new RegExp("file:" + "//", "i")],
+    ["PEM private key header", new RegExp("-----BEGIN [A-Z0-9 ]*PRIVATE " + "KEY-----")],
+    [
+      "GitHub token",
+      new RegExp("\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_" + "pat_[A-Za-z0-9_]{20,})\\b"),
+    ],
+    ["AWS access key ID", new RegExp("\\b(?:AK" + "IA|AS" + "IA)[0-9A-Z]{16}\\b")],
+    ["Google API key", new RegExp("\\bAI" + "za[0-9A-Za-z_-]{35}\\b")],
+    [
+      "Secret API key",
+      new RegExp(
+        "\\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_" + "live_[A-Za-z0-9]{16,})\\b"
+      ),
+    ],
+    ["Slack token", new RegExp("\\bxox" + "[baprs]-[A-Za-z0-9-]{10,}\\b")],
+    [
+      "Private/loopback IPv4 literal",
+      new RegExp(
+        "\\b(?:127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3})\\b"
+      ),
+    ],
+    ["Loopback hostname literal", new RegExp("\\blocal" + "host\\b", "i")],
+  ];
+  const emailRe = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
+  const allowedEmailDomains = new Set([
+    "users.noreply.github.com",
+    "example.com",
+    "example.org",
+    "example.net",
+  ]);
+
   const all = walkFiles(ROOT).filter(
     (f) => !f.rel.startsWith(`.git${path.sep}`) && !f.rel.startsWith(`node_modules${path.sep}`)
   );
   for (const f of all) {
-    assert.notEqual(path.basename(f.rel), ".DS_Store", `Found .DS_Store: ${f.rel}`);
-    if (f.rel === selfRel) continue;
-    const text = fs.readFileSync(f.full, "utf8");
-    assert.ok(!text.includes("/Users/"), `Local macOS path in ${f.rel}`);
-    assert.ok(!text.includes("/home/"), `Local Linux path in ${f.rel}`);
+    assert.ok(!f.lstat.isSymbolicLink(), `Symlink not allowed in repo: ${f.rel}`);
+    const parts = f.rel.split(path.sep);
+    const base = path.basename(f.rel);
+    for (const seg of parts.slice(0, -1)) {
+      assert.ok(!forbiddenSegments.has(seg), `Forbidden directory segment (${seg}): ${f.rel}`);
+    }
+    assert.ok(!forbiddenNames.has(base), `Forbidden filename: ${f.rel}`);
+    assert.ok(!base.startsWith("._"), `AppleDouble file not allowed: ${f.rel}`);
+    assert.ok(!base.startsWith(".env."), `Env file not allowed: ${f.rel}`);
+    assert.ok(!forbiddenExtRe.test(base), `Forbidden file extension: ${f.rel}`);
+
+    const buf = fs.readFileSync(f.full);
+    assert.ok(!buf.includes(0), `Unexpected binary/NUL bytes in ${f.rel}`);
+    const text = buf.toString("utf8");
+    for (const [label, re] of leakPatterns) {
+      assert.ok(!re.test(text), `${label} found in ${f.rel}`);
+    }
+    for (const match of text.matchAll(emailRe)) {
+      const domain = match[1].toLowerCase();
+      assert.ok(allowedEmailDomains.has(domain), `Personal/non-noreply email domain (${domain}) in ${f.rel}`);
+    }
+  }
+});
+
+// ── 14. Installer script syntax and isolated smoke test ──────────────────────
+
+check("Installer script syntax and isolated smoke test", () => {
+  if (process.platform === "win32") return;
+  const installerPath = path.join(ROOT, "scripts", "install.sh");
+  execFileSync("sh", ["-n", installerPath]);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "printstream-install-"));
+  try {
+    execFileSync("sh", [installerPath, "--help"], {
+      env: { PATH: process.env.PATH || "/usr/bin:/bin" },
+      stdio: "pipe",
+    });
+
+    execFileSync("sh", [installerPath, "--dry-run", "--config-dir", tmpDir], { stdio: "pipe" });
+    assert.deepEqual(fs.readdirSync(tmpDir), [], "--dry-run must not write any files");
+
+    execFileSync("sh", [installerPath, "--config-dir", tmpDir], { stdio: "pipe" });
+    assert.deepEqual(
+      fs.readFileSync(path.join(tmpDir, "themes", "printstream.json")),
+      fs.readFileSync(path.join(ROOT, ".opencode", "themes", "printstream.json")),
+      "Installed desktop theme must match source"
+    );
+    assert.deepEqual(
+      fs.readFileSync(path.join(tmpDir, "themes", "printstream-tui.json")),
+      fs.readFileSync(path.join(ROOT, ".opencode", "themes", "printstream-tui.json")),
+      "Installed TUI theme must match source"
+    );
+    assert.deepEqual(
+      fs.readFileSync(path.join(tmpDir, "plugins", "printstream-ui", "plugin.toml")),
+      fs.readFileSync(path.join(GUI_DIR, "plugin.toml")),
+      "Installed plugin.toml must match source"
+    );
+
+    execFileSync("sh", [installerPath, "--with-cli-config", "--config-dir", tmpDir], {
+      stdio: "pipe",
+    });
+    assert.deepEqual(
+      fs.readFileSync(path.join(tmpDir, "cli.json")),
+      fs.readFileSync(path.join(ROOT, "configs", "cli.printstream.json")),
+      "Installed cli.json must match source"
+    );
+
+    assert.throws(() => {
+      execFileSync("sh", [installerPath, "--with-cli-config", "--config-dir", tmpDir], {
+        stdio: "pipe",
+      });
+    }, "Re-running --with-cli-config without --force must fail");
+
+    execFileSync("sh", [installerPath, "--with-cli-config", "--force", "--config-dir", tmpDir], {
+      stdio: "pipe",
+    });
+
+    for (const badDir of ["", "/"]) {
+      assert.throws(() => {
+        execFileSync("sh", [installerPath, "--config-dir", badDir], { stdio: "pipe" });
+      }, `Installer must reject invalid --config-dir "${badDir}"`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
