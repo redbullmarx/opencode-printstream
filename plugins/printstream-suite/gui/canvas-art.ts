@@ -11,55 +11,107 @@
 
 "use strict";
 
-const { PRISM_STOPS } = require("./theme-data");
+const { PRISM_STOPS } = require("./theme-data") as { PRISM_STOPS: HexColor[] };
+
+type Point2D = [number, number];
+type RgbTuple = [number, number, number];
+type SymbolicColor = "ink" | "muted" | "hair" | "plate";
+type DraftColor = SymbolicColor | Color;
+type CornerName = "tl" | "tr" | "br" | "bl";
+
+interface DraftPalette {
+    plate: HexColor;
+    ink: HexColor;
+    muted: HexColor;
+    hair: HexColor;
+}
+
+type DraftCanvasOp = Omit<CanvasOp, "fill" | "stroke" | "color"> & {
+    fill?: DraftColor;
+    stroke?: DraftColor;
+    color?: DraftColor;
+};
+
+interface DraftShapeProps {
+    fill?: DraftColor;
+    fillRule?: CanvasFillRule;
+    gradient?: CanvasGradient;
+    stroke?: DraftColor;
+    strokeWidth?: number;
+    cap?: CanvasCap;
+    join?: CanvasJoin;
+    miterLimit?: number;
+    dash?: number[];
+    dashOffset?: number;
+}
+
+interface CornerMarkSpec {
+    main: Point2D[];
+    ticks: [Point2D[], Point2D[]];
+    dot: Point2D;
+}
 
 // ── Small numeric helpers ───────────────────────────────────────────────────────
 
-function n(value, fallback) {
+function n(value: unknown, fallback: number): number {
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-function clamp(value, lo, hi) {
+function clamp(value: number, lo: number, hi: number): number {
     return value < lo ? lo : value > hi ? hi : value;
 }
 
-function round2(value) {
+function round2(value: number): number {
     return Math.round(value * 100) / 100;
 }
 
-function fract(value) {
+function fract(value: number): number {
     return value - Math.floor(value);
 }
 
 // ── CanvasOp builder helpers (design space) ─────────────────────────────────────
 
-function line(x1, y1, x2, y2, color, width, cap) {
-    const op = { kind: "line", from: [x1, y1], to: [x2, y2], color, width };
+function line(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: DraftColor,
+    width: number,
+    cap?: CanvasCap
+): DraftCanvasOp {
+    const op: DraftCanvasOp = { kind: "line", from: [x1, y1], to: [x2, y2], color, width };
     if (cap) op.cap = cap;
     return op;
 }
 
-function polyline(points, color, width, join, cap) {
-    const op = { kind: "polyline", points, color, width };
+function polyline(
+    points: Point2D[],
+    color: DraftColor,
+    width: number,
+    join?: CanvasJoin,
+    cap?: CanvasCap
+): DraftCanvasOp {
+    const op: DraftCanvasOp = { kind: "polyline", points, color, width };
     if (join) op.join = join;
     if (cap) op.cap = cap;
     return op;
 }
 
-function polygon(points, props) {
-    return Object.assign({ kind: "polygon", points, join: "miter" }, props || {});
+function polygon(points: Point2D[], props?: DraftShapeProps): DraftCanvasOp {
+    return Object.assign({ kind: "polygon" as const, points, join: "miter" as const }, props || {});
 }
 
-function rect(x, y, w, h, props) {
-    return Object.assign({ kind: "rect", rect: [x, y, w, h] }, props || {});
+function rect(x: number, y: number, w: number, h: number, props?: DraftShapeProps): DraftCanvasOp {
+    return Object.assign({ kind: "rect" as const, rect: [x, y, w, h] }, props || {});
 }
 
-function circle(cx, cy, r, props) {
-    return Object.assign({ kind: "circle", center: [cx, cy], radius: r }, props || {});
+function circle(cx: number, cy: number, r: number, props?: DraftShapeProps): DraftCanvasOp {
+    return Object.assign({ kind: "circle" as const, center: [cx, cy], radius: r }, props || {});
 }
 
 // Bold geometric X as two crisp parallelograms inside the box (x, y, s, s).
-function boldX(x, y, s, t) {
+function boldX(x: number, y: number, s: number, t: number): DraftCanvasOp[] {
     return [
         polygon(
             [
@@ -83,7 +135,7 @@ function boldX(x, y, s, t) {
 }
 
 // Outlined geometric X: bold X in ink, then a k-inset hollow X carved in the plate colour.
-function outlinedX(x, y, s, t, outline) {
+function outlinedX(x: number, y: number, s: number, t: number, outline: DraftColor): DraftCanvasOp[] {
     const k = 2;
     return [
         polygon(
@@ -128,7 +180,7 @@ function outlinedX(x, y, s, t, outline) {
 }
 
 // Square profile "1/8" registration ticks along the top inside the frame.
-function headerTicks(color) {
+function headerTicks(color: DraftColor): DraftCanvasOp[] {
     return [
         rect(24, 19, 16, 2, { fill: color }),
         rect(43, 19, 6, 2, { fill: PRISM_STOPS[0] }),
@@ -138,8 +190,14 @@ function headerTicks(color) {
 }
 
 // PEARLESCENT_6 4-bar grip stripe — four right-aligned bars sharing a 6-stop gradient.
-function gripStripe(xRight, yTop, widths, barHeight, gap) {
-    const ops = [];
+function gripStripe(
+    xRight: number,
+    yTop: number,
+    widths: number[],
+    barHeight: number,
+    gap: number
+): DraftCanvasOp[] {
+    const ops: DraftCanvasOp[] = [];
     for (let i = 0; i < widths.length; i++) {
         const w = widths[i];
         const x = xRight - w;
@@ -151,7 +209,7 @@ function gripStripe(xRight, yTop, widths, barHeight, gap) {
                 kind: "linear",
                 from: [x, 0],
                 to: [x + w, 0],
-                stops: PRISM_STOPS.map(function (stop, index) {
+                stops: PRISM_STOPS.map(function (stop: HexColor, index: number): CanvasGradientStop {
                     return { offset: index / (PRISM_STOPS.length - 1), color: stop };
                 }),
             },
@@ -161,9 +219,9 @@ function gripStripe(xRight, yTop, widths, barHeight, gap) {
 }
 
 // /// speed slashes: three 45-degree parallelogram bars, bottom aligned at yBase.
-function speedSlashes(x0, yBase, thickness, height) {
-    const colors = ["ink", "ink", PRISM_STOPS[1]];
-    const ops = [];
+function speedSlashes(x0: number, yBase: number, thickness: number, height: number): DraftCanvasOp[] {
+    const colors: DraftColor[] = ["ink", "ink", PRISM_STOPS[1]];
+    const ops: DraftCanvasOp[] = [];
     for (let i = 0; i < 3; i++) {
         const x = x0 + i * (thickness + 11);
         ops.push(
@@ -182,8 +240,8 @@ function speedSlashes(x0, yBase, thickness, height) {
 }
 
 // ::: 2 x 4 dot matrix.
-function dotMatrix(x0, y0, step) {
-    const ops = [];
+function dotMatrix(x0: number, y0: number, step: number): DraftCanvasOp[] {
+    const ops: DraftCanvasOp[] = [];
     for (let row = 0; row < 2; row++) {
         for (let col = 0; col < 4; col++) {
             const isAccent = row === 1 && col === 3;
@@ -198,15 +256,15 @@ function dotMatrix(x0, y0, step) {
 }
 
 // [♥] boxed heart inside four micro-brackets.
-function boxedHeart(boxX, boxY, boxW, boxH) {
+function boxedHeart(boxX: number, boxY: number, boxW: number, boxH: number): DraftCanvasOp[] {
     const cx = boxX + boxW / 2;
     const cy = boxY + boxH / 2;
-    const ops = [];
+    const ops: DraftCanvasOp[] = [];
     ops.push(rect(boxX, boxY, boxW, boxH, { stroke: "ink", strokeWidth: 1.5, join: "miter" }));
     // Heart drawn in local coordinates around (cx, cy), scaled to the box.
     // Bottom tip (cx, cy + 15s) -> left lobe -> top notch (cx, cy - 8.5s) -> right lobe -> tip.
     const s = boxW / 52;
-    const pt = function (dx, dy) {
+    const pt = function (dx: number, dy: number): string {
         return round2(cx + dx * s) + " " + round2(cy + dy * s);
     };
     const d =
@@ -267,8 +325,15 @@ function boxedHeart(boxX, boxY, boxW, boxH) {
 }
 
 // (+) crosshair that tracks (hoverX, hoverY); dashed travel rail stays centred.
-function crosshair(cx0, cy0, hoverX, hoverY, ink, hair) {
-    const ops = [];
+function crosshair(
+    cx0: number,
+    cy0: number,
+    hoverX: number,
+    hoverY: number,
+    ink: DraftColor,
+    hair: DraftColor
+): DraftCanvasOp[] {
+    const ops: DraftCanvasOp[] = [];
     ops.push({ kind: "circle", center: [cx0, cy0], radius: 25, stroke: hair, strokeWidth: 0.75, dash: [2, 4] });
     const cx = cx0 + (clamp(hoverX, 0, 1) - 0.5) * 30;
     const cy = cy0 + (clamp(hoverY, 0, 1) - 0.5) * 20;
@@ -288,14 +353,21 @@ function crosshair(cx0, cy0, hoverX, hoverY, ink, hair) {
 }
 
 // Variable-width telemetry barcode across [x0, x1], bottom-aligned at yBase.
-const BARCODE_WIDTHS = [
+const BARCODE_WIDTHS: number[] = [
     2, 1, 1, 3, 1, 2, 1, 1, 4, 2, 1, 3, 1, 1, 2, 1, 3, 2, 1, 4, 1, 1, 2, 3, 1, 2, 1, 1, 3, 1, 4, 2, 1, 1, 2, 1, 3, 1, 2,
     2, 1, 1, 4, 1, 2, 3, 1, 1, 2, 1, 3, 2, 1, 4, 1, 2, 1, 1, 3, 1, 2, 1,
 ];
 
-function telemetryBarcode(x0, x1, yBase, maxHeight, ink, muted) {
-    const ops = [];
-    const totalUnits = BARCODE_WIDTHS.reduce(function (a, b) {
+function telemetryBarcode(
+    x0: number,
+    x1: number,
+    yBase: number,
+    maxHeight: number,
+    ink: DraftColor,
+    muted: DraftColor
+): DraftCanvasOp[] {
+    const ops: DraftCanvasOp[] = [];
+    const totalUnits = BARCODE_WIDTHS.reduce(function (a: number, b: number): number {
         return a + b;
     }, 0);
     const count = BARCODE_WIDTHS.length;
@@ -328,13 +400,21 @@ function telemetryBarcode(x0, x1, yBase, maxHeight, ink, muted) {
 }
 
 // Bottom-right 3 x 4 Swiss data block: one prism row over two ink rows.
-function dataBlock(x0, y0, cell, gap, ink, muted, faint) {
-    const rows = [
+function dataBlock(
+    x0: number,
+    y0: number,
+    cell: number,
+    gap: number,
+    ink: DraftColor,
+    muted: DraftColor,
+    faint: DraftColor
+): DraftCanvasOp[] {
+    const rows: DraftColor[][] = [
         [PRISM_STOPS[0], PRISM_STOPS[1], PRISM_STOPS[2], PRISM_STOPS[3]],
         [ink, muted, ink, muted],
         [muted, faint, ink, ink],
     ];
-    const ops = [];
+    const ops: DraftCanvasOp[] = [];
     for (let r = 0; r < rows.length; r++) {
         for (let c = 0; c < rows[r].length; c++) {
             ops.push(rect(x0 + c * (cell + gap), y0 + r * (cell + gap), cell, cell, { fill: rows[r][c] }));
@@ -344,7 +424,7 @@ function dataBlock(x0, y0, cell, gap, ink, muted, faint) {
 }
 
 // Resolve symbolic colours ("ink", "muted", "hair", "plate") before scaling.
-function resolveColor(value, palette) {
+function resolveColor(value: DraftColor, palette: DraftPalette): Color {
     if (value === "ink") return palette.ink;
     if (value === "muted") return palette.muted;
     if (value === "hair") return palette.hair;
@@ -352,14 +432,18 @@ function resolveColor(value, palette) {
     return value;
 }
 
-function resolveOpColors(ops, palette) {
+function resolveOpColors(ops: DraftCanvasOp[], palette: DraftPalette): CanvasOp[] {
+    const out: CanvasOp[] = [];
     for (let i = 0; i < ops.length; i++) {
-        const op = ops[i];
-        if (op.fill) op.fill = resolveColor(op.fill, palette);
-        if (op.stroke) op.stroke = resolveColor(op.stroke, palette);
-        if (op.color) op.color = resolveColor(op.color, palette);
+        const src = ops[i];
+        const resolved: { fill?: Color; stroke?: Color; color?: Color } = {};
+        if (src.fill) resolved.fill = resolveColor(src.fill, palette);
+        if (src.stroke) resolved.stroke = resolveColor(src.stroke, palette);
+        if (src.color) resolved.color = resolveColor(src.color, palette);
+        const op: CanvasOp = Object.assign({}, src, resolved);
+        out.push(op);
     }
-    return ops;
+    return out;
 }
 
 // ── buildProofPlateShapes ───────────────────────────────────────────────────────
@@ -368,29 +452,28 @@ function resolveOpColors(ops, palette) {
  * Build the Printstream proof-sheet plate as CanvasOp[] in the requested pixel size.
  * Design space is 360 x 240; width/height scale all geometry, stroke widths scale by
  * the smaller axis ratio so the plate stays proportionally crisp.
- *
- * @param {number} width  target width in points (viewBox x)
- * @param {number} height target height in points (viewBox y)
- * @param {boolean} dark  BLACK_0 (true) or WHITE_1 (false)
- * @param {number} hoverX normalized pointer X in [0, 1]
- * @param {number} hoverY normalized pointer Y in [0, 1]
- * @returns {Array<object>} CanvasOp[]
  */
-function buildProofPlateShapes(width, height, dark, hoverX, hoverY) {
+function buildProofPlateShapes(
+    width: number,
+    height: number,
+    dark: boolean,
+    hoverX?: number,
+    hoverY?: number
+): CanvasOp[] {
     const W = Math.max(120, n(width, 360));
     const H = Math.max(80, n(height, 240));
     const sx = W / 360;
     const sy = H / 240;
     const s = Math.min(sx, sy);
 
-    const palette = dark
+    const palette: DraftPalette = dark
         ? { plate: "#111114", ink: "#F4F4F1", muted: "#8A8C97", hair: "#2B2B33" }
         : { plate: "#FAFAF8", ink: "#0B0B0D", muted: "#6E707C", hair: "#D6D6CF" };
 
     const hx = n(hoverX, 0.5);
     const hy = n(hoverY, 0.5);
 
-    const ops = [];
+    const ops: DraftCanvasOp[] = [];
 
     // 1. Outer chamfered frame (45-degree top-right notch) + inner hairline.
     ops.push(
@@ -471,28 +554,29 @@ function buildProofPlateShapes(width, height, dark, hoverX, hoverY) {
     // 10. Bottom-right Swiss data block.
     ops.push.apply(ops, dataBlock(276, 192, 7, 4, "ink", "muted", "hair"));
 
-    resolveOpColors(ops, palette);
-    return scaleOps(ops, sx, sy, s);
+    return scaleOps(resolveOpColors(ops, palette), sx, sy, s);
 }
 
 // ── Scaling ─────────────────────────────────────────────────────────────────────
 
-function scalePoint(point, sx, sy) {
+function scalePoint(point: number[], sx: number, sy: number): Point2D {
     return [point[0] * sx, point[1] * sy];
 }
 
-function scaleRadius(value, s) {
+function scaleRadius(value: number | number[], s: number): number | number[] {
     if (typeof value === "number") return value * s;
-    if (Array.isArray(value)) return value.map(function (v) {
-        return typeof v === "number" ? v * s : v;
-    });
+    if (Array.isArray(value)) {
+        return value.map(function (v: number): number {
+            return typeof v === "number" ? v * s : v;
+        });
+    }
     return value;
 }
 
 // Scales absolute M/L/C/Q/S/T coordinates in an SVG path string (our plate uses only those).
-function scalePathD(d, sx, sy) {
+function scalePathD(d: string, sx: number, sy: number): string {
     let index = 0;
-    return String(d).replace(/-?\d+(?:\.\d+)?/g, function (match) {
+    return String(d).replace(/-?\d+(?:\.\d+)?/g, function (match: string): string {
         const value = parseFloat(match);
         const out = index % 2 === 0 ? value * sx : value * sy;
         index++;
@@ -500,27 +584,36 @@ function scalePathD(d, sx, sy) {
     });
 }
 
-function scaleOps(ops, sx, sy, s) {
-    const out = [];
+function scaleOps(ops: CanvasOp[], sx: number, sy: number, s: number): CanvasOp[] {
+    const out: CanvasOp[] = [];
     for (let i = 0; i < ops.length; i++) {
         const src = ops[i];
-        const op = Object.assign({}, src);
+        const op: CanvasOp = Object.assign({}, src);
         if (src.from) op.from = scalePoint(src.from, sx, sy);
         if (src.to) op.to = scalePoint(src.to, sx, sy);
-        if (src.points) op.points = src.points.map(function (p) {
-            return scalePoint(p, sx, sy);
-        });
+        if (src.points) {
+            op.points = src.points.map(function (p: number[]): Point2D {
+                return scalePoint(p, sx, sy);
+            });
+        }
         if (src.rect) op.rect = [src.rect[0] * sx, src.rect[1] * sy, src.rect[2] * sx, src.rect[3] * sy];
         if (src.center) op.center = scalePoint(src.center, sx, sy);
-        if (src.radius != null) op.radius = src.kind === "circle" || src.kind === "arc" ? src.radius * s : scaleRadius(src.radius, s);
+        if (src.radius != null) {
+            op.radius =
+                src.kind === "circle" || src.kind === "arc"
+                    ? (src.radius as number) * s
+                    : scaleRadius(src.radius, s);
+        }
         if (src.width != null) op.width = Math.max(0.5, src.width * s);
         if (src.strokeWidth != null) op.strokeWidth = Math.max(0.5, src.strokeWidth * s);
-        if (src.dash) op.dash = src.dash.map(function (v) {
-            return v * s;
-        });
+        if (src.dash) {
+            op.dash = src.dash.map(function (v: number): number {
+                return v * s;
+            });
+        }
         if (src.d) op.d = scalePathD(src.d, sx, sy);
         if (src.gradient) {
-            const g = Object.assign({}, src.gradient);
+            const g: CanvasGradient = Object.assign({}, src.gradient);
             if (g.from) g.from = scalePoint(g.from, sx, sy);
             if (g.to) g.to = scalePoint(g.to, sx, sy);
             if (g.center) g.center = scalePoint(g.center, sx, sy);
@@ -536,12 +629,10 @@ function scaleOps(ops, sx, sy, s) {
 
 /**
  * Swiss registration crop mark for one window corner, authored in a 28 x 28 box.
- * @param {"tl"|"tr"|"br"|"bl"} corner
- * @param {string} color hex or semantic token
  */
-function buildCornerMarkShapes(corner, color) {
-    const c = color || "#5FE3F0";
-    const marks = {
+function buildCornerMarkShapes(corner: CornerName, color?: Color): CanvasOp[] {
+    const c: Color = color || "#5FE3F0";
+    const marks: Record<CornerName, CornerMarkSpec> = {
         tl: {
             main: [[2, 12], [2, 2], [12, 2]],
             ticks: [[[16, 2], [23, 2]], [[2, 16], [2, 23]]],
@@ -573,12 +664,12 @@ function buildCornerMarkShapes(corner, color) {
 }
 
 // Compact barcode for the sidebar footer: bars fill the (width, height) box.
-function buildMiniBarcodeShapes(width, height, color) {
+function buildMiniBarcodeShapes(width: number, height: number, color?: Color): CanvasOp[] {
     const W = Math.max(24, n(width, 90));
     const H = Math.max(8, n(height, 16));
-    const c = color || "#0B0B0D";
+    const c: Color = color || "#0B0B0D";
     const gap = Math.max(1, W / 76);
-    const ops = [];
+    const ops: CanvasOp[] = [];
     let x = 1;
     let i = 0;
     while (x < W - 1.5) {
@@ -595,16 +686,16 @@ function buildMiniBarcodeShapes(width, height, color) {
 
 // ── Procedural framebuffer: pearlescent interference + dot matrix ───────────────
 
-function hexToRgb(hex) {
+function hexToRgb(hex: HexColor): RgbTuple {
     const h = String(hex).replace("#", "");
     return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
 // 360-entry PEARLESCENT_6 lookup table (wraps stop 5 back to stop 0).
-const PRISM_LUT = (function buildPrismLut() {
+const PRISM_LUT: RgbTuple[] = (function buildPrismLut(): RgbTuple[] {
     const levels = 360;
     const stops = PRISM_STOPS.map(hexToRgb);
-    const lut = new Array(levels);
+    const lut: RgbTuple[] = new Array(levels);
     for (let i = 0; i < levels; i++) {
         const t = (i / levels) * stops.length;
         const a = stops[Math.floor(t) % stops.length];
@@ -618,14 +709,8 @@ const PRISM_LUT = (function buildPrismLut() {
 /**
  * Render one frame of the Printstream PEARLESCENT_6 interference + dot-matrix field.
  * Designed for Images.CreateSurface(width, height) + Images.UpdateRgba(...).
- *
- * @param {number} width  pixels
- * @param {number} height pixels
- * @param {number} phase  monotonic phase (advance ~0.09 per frame for a calm drift)
- * @param {boolean} dark  BLACK_0 (true) or WHITE_1 (false)
- * @returns {Uint8Array} straight-alpha RGBA8, width * height * 4 bytes
  */
-function renderInterferenceRgba(width, height, phase, dark) {
+function renderInterferenceRgba(width: number, height: number, phase: number, dark: boolean): Uint8Array {
     const w = clamp(Math.floor(n(width, 0)), 0, 2048);
     const h = clamp(Math.floor(n(height, 0)), 0, 2048);
     const bytes = new Uint8Array(w * h * 4);
@@ -680,7 +765,8 @@ function renderInterferenceRgba(width, height, phase, dark) {
             let d2 = diag - sweepB;
             d2 -= Math.round(d2);
             const ridge = Math.exp(-(d2 * d2) / 0.0016);
-            const rings = 0.5 + 0.5 * Math.sin((fx * fx + fy * fy) * 24.0 - ringPhase + 0.7 * Math.sin(fx * 5.0 + ph * 0.5));
+            const rings =
+                0.5 + 0.5 * Math.sin((fx * fx + fy * fy) * 24.0 - ringPhase + 0.7 * Math.sin(fx * 5.0 + ph * 0.5));
             const sheen = clamp(band * 0.6 + ridge * 0.22 + rings * 0.26, 0, 1);
 
             // Blend the prism film over the matte base.

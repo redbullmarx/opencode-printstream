@@ -24,7 +24,7 @@ const EVENT_SOURCE = "rpc"
  *   code-block action, mention provider, dialog, popover, settings page).
  * - `guiSlots` / `tuiSlots`: slot claims registered by the GUI and TUI parts.
  * - `themeTokensDesktop`: `v2Overrides` count in `.opencode/themes/printstream.json`
- *   (matches `gui/theme-data.js`).
+ *   (matches `gui/theme-data.ts`).
  * - `themeTokensTui`: distinct RGBA tokens in the resolved Printstream TUI V2 theme.
  */
 const AUDIT = {

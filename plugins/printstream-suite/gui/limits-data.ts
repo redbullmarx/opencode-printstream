@@ -6,8 +6,26 @@
 
 "use strict";
 
+type LimitState = "LIVE" | "TUI" | "WASM32" | "WALL";
+
+interface LimitRow {
+    id: string;
+    axis: string;
+    surface: string;
+    state: LimitState;
+    limit: string;
+}
+
+interface LimitsSummary {
+    total: number;
+    live: number;
+    tui: number;
+    wasm32: number;
+    walls: number;
+}
+
 // UiTableColumn[] — every column is sortable; sorting is caller-owned via onSort.
-const LIMITS_COLUMNS = [
+const LIMITS_COLUMNS: UiTableColumn[] = [
     { key: "axis", title: "AXIS", width: 96, mono: true, sortable: true },
     { key: "surface", title: "SURFACE", width: 96, mono: true, sortable: true },
     { key: "state", title: "STATE", width: 58, mono: true, sortable: true },
@@ -16,7 +34,7 @@ const LIMITS_COLUMNS = [
 
 // States: LIVE = exercised by this plugin, TUI = terminal-only surface,
 // WASM32 = browser runtime limits, WALL = hard shell wall (not extendable).
-const LIMITS_ROWS = [
+const LIMITS_ROWS: LimitRow[] = [
     {
         id: "themes",
         axis: "Desktop Themes",
@@ -161,7 +179,7 @@ const LIMITS_ROWS = [
 
 // Coverage chart (ui.chart bar, single series): percent of each axis this plugin exercises.
 // "WALLS" is intentionally 0 — a hard shell wall cannot be extended without forking.
-const COVERAGE_CHART_LABELS = [
+const COVERAGE_CHART_LABELS: string[] = [
     "THEMES",
     "WGSL",
     "FILTER",
@@ -175,7 +193,7 @@ const COVERAGE_CHART_LABELS = [
 ];
 
 // UiChartSeries[]
-const COVERAGE_CHART_SERIES = [
+const COVERAGE_CHART_SERIES: UiChartSeries[] = [
     {
         name: "Printstream coverage %",
         values: [100, 100, 100, 100, 100, 100, 100, 100, 100, 0],
@@ -183,31 +201,41 @@ const COVERAGE_CHART_SERIES = [
     },
 ];
 
-const LIMITS_SUMMARY = {
+const LIMITS_SUMMARY: LimitsSummary = {
     total: LIMITS_ROWS.length,
-    live: LIMITS_ROWS.filter(function (row) {
+    live: LIMITS_ROWS.filter(function (row: LimitRow): boolean {
         return row.state === "LIVE";
     }).length,
-    tui: LIMITS_ROWS.filter(function (row) {
+    tui: LIMITS_ROWS.filter(function (row: LimitRow): boolean {
         return row.state === "TUI";
     }).length,
-    wasm32: LIMITS_ROWS.filter(function (row) {
+    wasm32: LIMITS_ROWS.filter(function (row: LimitRow): boolean {
         return row.state === "WASM32";
     }).length,
-    walls: LIMITS_ROWS.filter(function (row) {
+    walls: LIMITS_ROWS.filter(function (row: LimitRow): boolean {
         return row.state === "WALL";
     }).length,
 };
 
+function readSortField(row: LimitRow | undefined, key: string): string {
+    if (!row) return "";
+    if (key === "id") return row.id;
+    if (key === "axis") return row.axis;
+    if (key === "surface") return row.surface;
+    if (key === "state") return row.state;
+    if (key === "limit") return row.limit;
+    return "";
+}
+
 // Caller-owned sorting for ui.table onSort. Returns a new array; empty key keeps the order.
 // Case-insensitive so "ui.* Primitives" and "WGSL Shaders" sort next to each other.
-function sortLimitRows(rows, key, dir) {
+function sortLimitRows(rows: readonly LimitRow[], key: string, dir?: "asc" | "desc" | string): LimitRow[] {
     const list = Array.isArray(rows) ? rows.slice() : [];
     if (!key) return list;
     const sign = dir === "desc" ? -1 : 1;
-    return list.sort(function (a, b) {
-        const av = a && a[key] != null ? String(a[key]) : "";
-        const bv = b && b[key] != null ? String(b[key]) : "";
+    return list.sort(function (a: LimitRow, b: LimitRow): number {
+        const av = readSortField(a, key);
+        const bv = readSortField(b, key);
         const al = av.toLowerCase();
         const bl = bv.toLowerCase();
         if (al < bl) return -1 * sign;
@@ -219,7 +247,7 @@ function sortLimitRows(rows, key, dir) {
 }
 
 // Badge variant for a row state (ui.badge variants).
-function limitStateVariant(state) {
+function limitStateVariant(state: LimitState | string): UiBadgeProps["variant"] {
     if (state === "LIVE") return "success";
     if (state === "TUI") return "accent";
     if (state === "WASM32") return "warning";

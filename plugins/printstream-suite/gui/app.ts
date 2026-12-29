@@ -6,7 +6,7 @@
 //   - exposes the `printstream-ui_inspect` MCP tool.
 //
 // Window-half actions are requested by bumping the `app-action` store
-// (Store.Value("app-action", ...)); init.js listens through its `.Changed` signal. Every
+// (Store.Value("app-action", ...)); init.ts listens through its `.Changed` signal. Every
 // bump is a fresh plain object so repeated clicks of the same menu item always fire:
 //
 //   { seq: 1, action: "open-lab", id: "open-lab", type: "open-lab", detail: "", at: 1766... }
@@ -16,79 +16,119 @@
 // for toggle-polarity and "" otherwise.
 //
 // toggle-polarity flips Theme.SetScheme(...) right here in the app half, so it works even
-// when no window half is listening; the bump afterwards lets init.js refresh HUD chrome
-// and play its audio cue. The other three items leave all state changes to init.js.
+// when no window half is listening; the bump afterwards lets init.ts refresh HUD chrome
+// and play its audio cue. The other three items leave all state changes to init.ts.
 
 "use strict";
 
 const plugin = require("@opencode/plugin");
 
-const META = {
+interface PrintstreamMeta {
+    version: string;
+    system: string;
+    palette: string;
+}
+
+type AppActionName = "open-lab" | "toggle-hud" | "toggle-polarity" | "cycle-shader";
+
+interface AppActionPayload {
+    seq: number;
+    action: string;
+    id: string;
+    type: string;
+    detail: string;
+    at: number;
+}
+
+interface InspectResult {
+    plugin: string;
+    version: string;
+    system: string;
+    palette: string;
+    theme: string;
+    themeName: string;
+    scheme: ThemeScheme;
+    polarity: "BLACK_0" | "WHITE_1";
+    isDark: boolean;
+    shaderPreset: string;
+    shaderTarget: string;
+    sessionCount: number;
+}
+
+const META: PrintstreamMeta = {
     version: "1.0.0",
     system: "PRNTSTRM // 01",
     palette: "PEARLESCENT_6",
 };
 
-// Defaults shared with init.js. The app half runs first, so its defaults are the ones
+// Defaults shared with init.ts. The app half runs first, so its defaults are the ones
 // every window sees until a store is written.
 const DEFAULT_PRESET = "PEARL_SUBTLE";
 const DEFAULT_TARGET = "timeline";
-const DEFAULT_ACTION = { seq: 0, action: "", id: "", type: "", detail: "", at: 0 };
+const DEFAULT_ACTION: AppActionPayload = { seq: 0, action: "", id: "", type: "", detail: "", at: 0 };
 
-function errMsg(err) {
-    return err && err.message ? String(err.message) : String(err);
+function errMsg(err: unknown): string {
+    if (err && typeof err === "object" && "message" in err && (err as { message?: unknown }).message) {
+        return String((err as { message: unknown }).message);
+    }
+    return String(err);
 }
 
-function memoryCell(initial) {
+function memoryCell<T>(initial: T): StoreValue<T> {
     let value = initial;
     let version = 0;
     return {
-        Get: function () {
+        Get: function (): T {
             return value;
         },
-        Set: function (next) {
+        Set: function (next: T): void {
             value = next;
             version++;
         },
-        Version: function () {
+        Version: function (): number {
             return version;
         },
-        Changed: null,
+        Changed: null as unknown as Signal<[T]>,
     };
 }
 
-function withdrawHandle(handle) {
+function withdrawHandle(handle: Contribution | null | undefined): void {
     if (handle && typeof handle.Withdraw === "function") {
         try {
             handle.Withdraw();
-        } catch (err) {
+        } catch (_err) {
             // already withdrawn
         }
     }
 }
 
-module.exports = plugin.defineApp((ctx) => {
-    const contributions = [];
-    let disposingConnection = null;
+module.exports = plugin.defineApp((ctx: AppContext): void => {
+    const contributions: Contribution[] = [];
+    let disposingConnection: Connection | null = null;
     let disposed = false;
 
-    function svc(name) {
+    function svc(name: "Theme"): ThemeService | null;
+    function svc(name: "Store"): StoreService | null;
+    function svc(name: "Contracts"): ContractsService | null;
+    function svc(name: "Sessions"): SessionsService | null;
+    function svc(name: "I18n"): I18nService | null;
+    function svc(name: string): unknown {
         try {
-            return ctx.GetService(name) || null;
+            return (ctx as unknown as { GetService(serviceName: string): unknown }).GetService(name) || null;
         } catch (err) {
             console.warn("[printstream-ui] app service " + name + " unavailable: " + errMsg(err));
             return null;
         }
     }
 
-    function track(handle) {
+    function track<T extends Contribution | null | undefined>(handle: T): T {
         if (handle) contributions.push(handle);
         return handle;
     }
 
-    function storeValue(name, fallback) {
+    function storeValue<T>(name: string, fallback: T): StoreValue<T> {
         try {
-            if (Store && typeof Store.Value === "function") return Store.Value(name, fallback);
+            if (Store && typeof Store.Value === "function") return Store.Value<T>(name, fallback);
         } catch (err) {
             console.warn("[printstream-ui] Store.Value(" + name + ") failed: " + errMsg(err));
         }
@@ -111,12 +151,12 @@ module.exports = plugin.defineApp((ctx) => {
     }
 
     // `app-action` is the app -> window signal. `shader-preset` and `shader-target` are
-    // declared in plugin.toml and owned by init.js; the app half only reads them for inspect.
-    const appAction = storeValue("app-action", DEFAULT_ACTION);
-    const shaderPreset = storeValue("shader-preset", DEFAULT_PRESET);
-    const shaderTarget = storeValue("shader-target", DEFAULT_TARGET);
+    // declared in plugin.toml and owned by init.ts; the app half only reads them for inspect.
+    const appAction = storeValue<AppActionPayload>("app-action", DEFAULT_ACTION);
+    const shaderPreset = storeValue<string>("shader-preset", DEFAULT_PRESET);
+    const shaderTarget = storeValue<string>("shader-target", DEFAULT_TARGET);
 
-    function label(key, fallback) {
+    function label(key: string, fallback: string): string {
         try {
             if (I18n && typeof I18n.Has === "function" && typeof I18n.T === "function" && I18n.Has(key)) {
                 const text = I18n.T(key);
@@ -125,42 +165,42 @@ module.exports = plugin.defineApp((ctx) => {
                 const text = I18n.T(key);
                 if (typeof text === "string" && text.length > 0 && text !== key) return text;
             }
-        } catch (err) {
+        } catch (_err) {
             // fall through to fallback label
         }
         return fallback;
     }
 
-    function isDark() {
+    function isDark(): boolean {
         try {
             return !!(Theme && typeof Theme.IsDark === "function" && Theme.IsDark());
-        } catch (err) {
+        } catch (_err) {
             return false;
         }
     }
 
-    function schemeName() {
+    function schemeName(): ThemeScheme {
         try {
             if (Theme && typeof Theme.Scheme === "function") {
                 const scheme = Theme.Scheme();
-                if (typeof scheme === "string" && scheme.length > 0) return scheme;
+                if (scheme === "light" || scheme === "dark" || scheme === "system") return scheme;
             }
-        } catch (err) {
+        } catch (_err) {
             // fall through
         }
         return "system";
     }
 
-    function currentTheme() {
+    function currentTheme(): ThemeInfo | null {
         try {
             if (Theme && typeof Theme.Current === "function") return Theme.Current() || null;
-        } catch (err) {
+        } catch (_err) {
             // fall through
         }
         return null;
     }
 
-    function bump(action, detail) {
+    function bump(action: AppActionName, detail?: string): void {
         const prev = appAction.Get();
         const seq = prev && typeof prev === "object" && typeof prev.seq === "number" ? prev.seq + 1 : 1;
         appAction.Set({
@@ -179,7 +219,7 @@ module.exports = plugin.defineApp((ctx) => {
             id: "open-lab",
             label: label("menu.openLab", "Printstream // Open Lab"),
             order: 60,
-            run() {
+            run(): void {
                 bump("open-lab");
             },
         })
@@ -191,7 +231,7 @@ module.exports = plugin.defineApp((ctx) => {
             id: "toggle-hud",
             label: label("menu.toggleHud", "Printstream // Toggle Tactical HUD"),
             order: 61,
-            run() {
+            run(): void {
                 bump("toggle-hud");
             },
         })
@@ -203,8 +243,8 @@ module.exports = plugin.defineApp((ctx) => {
             id: "toggle-polarity",
             label: label("menu.togglePolarity", "Printstream // Toggle WHITE_1 / BLACK_0"),
             order: 62,
-            run() {
-                const next = isDark() ? "light" : "dark";
+            run(): void {
+                const next: ColorScheme = isDark() ? "light" : "dark";
                 try {
                     if (Theme && typeof Theme.SetScheme === "function") {
                         Theme.SetScheme(next);
@@ -223,32 +263,32 @@ module.exports = plugin.defineApp((ctx) => {
             id: "cycle-shader",
             label: label("menu.cycleShader", "Printstream // Cycle PEARLESCENT_6 Shader"),
             order: 63,
-            run() {
+            run(): void {
                 bump("cycle-shader");
             },
         })
     );
 
-    function sessionCount() {
+    function sessionCount(): number {
         if (!Sessions || typeof Sessions.List !== "function") return 0;
         try {
             const all = Sessions.List({ server: "*" });
             if (Array.isArray(all)) {
                 return all.length;
             }
-        } catch (err) {
+        } catch (_err) {
             // fall through to the app's own server
         }
         try {
             const local = Sessions.List();
             return Array.isArray(local) ? local.length : 0;
-        } catch (err) {
+        } catch (_err) {
             return 0;
         }
     }
 
     track(
-        ctx.AddMcpTool({
+        ctx.AddMcpTool<Record<string, never>, InspectResult>({
             name: "inspect",
             description: "Inspect Printstream UI plugin state, active theme polarity, and shader preset.",
             inputSchema: {
@@ -256,7 +296,7 @@ module.exports = plugin.defineApp((ctx) => {
                 properties: {},
                 additionalProperties: false,
             },
-            call() {
+            call(): InspectResult {
                 const theme = currentTheme();
                 const scheme = schemeName();
                 const dark = isDark();
@@ -278,7 +318,7 @@ module.exports = plugin.defineApp((ctx) => {
         })
     );
 
-    function dispose() {
+    function dispose(): void {
         if (disposed) return;
         disposed = true;
         for (let i = contributions.length - 1; i >= 0; i--) {
@@ -288,7 +328,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (disposingConnection && typeof disposingConnection.Disconnect === "function") {
             try {
                 disposingConnection.Disconnect();
-            } catch (err) {
+            } catch (_err) {
                 // already disconnected
             }
         }

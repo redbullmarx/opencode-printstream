@@ -22,6 +22,9 @@
     "wgsl"
   ],
   "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p gui/tsconfig.json --noEmit"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./server": "./src/index.ts",

@@ -9,14 +9,44 @@
 
 "use strict";
 
+type CueName = "KEY_PRINT_01" | "LATCH_OK" | "PEARLESCENT_6" | "CALL_ATTN" | "DROP_ERR";
+
+interface AudioCueMeta {
+    name: CueName;
+    label: CueName;
+    durationMs: number;
+    icon: IconName;
+    description: string;
+}
+
+interface ToneOpts {
+    freq: number;
+    amp: number;
+    decay: number;
+    attack?: number;
+    freqEnd?: number;
+    pitchTau?: number;
+    dur?: number;
+    phase?: number;
+}
+
+interface NoiseOpts {
+    amp: number;
+    decay: number;
+    dur?: number;
+    attack?: number;
+    mode?: "hp" | "lp";
+    seed?: number;
+}
+
 const SAMPLE_RATE = 22050;
 const WAV_MIME = "audio/wav";
 const WAV_HEADER_BYTES = 44;
 const MAX_PEAK = 0.25; // -12.04 dBFS
 
-const CUE_NAMES = ["KEY_PRINT_01", "LATCH_OK", "PEARLESCENT_6", "CALL_ATTN", "DROP_ERR"];
+const CUE_NAMES: CueName[] = ["KEY_PRINT_01", "LATCH_OK", "PEARLESCENT_6", "CALL_ATTN", "DROP_ERR"];
 
-const AUDIO_CUES = [
+const AUDIO_CUES: AudioCueMeta[] = [
     {
         name: "KEY_PRINT_01",
         label: "KEY_PRINT_01",
@@ -56,9 +86,9 @@ const AUDIO_CUES = [
 
 // ── Deterministic noise ─────────────────────────────────────────────────────────
 
-function makeNoise(seed) {
+function makeNoise(seed: number): () => number {
     let state = (seed * 2654435761 + 1013904223) >>> 0;
-    return function next() {
+    return function next(): number {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
         return state / 2147483648 - 1; // [-1, 1)
     };
@@ -66,15 +96,14 @@ function makeNoise(seed) {
 
 // ── Voice helpers (write into a Float64Array buffer) ─────────────────────────────
 
-function emptyBuffer(durationMs) {
+function emptyBuffer(durationMs: number): Float64Array {
     return new Float64Array(Math.max(1, Math.round((durationMs / 1000) * SAMPLE_RATE)));
 }
 
 /**
  * Add a damped sine voice. Frequency can glide from `freq` to `freqEnd`.
- * opts: { freq, amp, decay, attack?, freqEnd?, pitchTau?, dur?, phase? }
  */
-function addTone(buf, startSec, opts) {
+function addTone(buf: Float64Array, startSec: number, opts: ToneOpts): void {
     const sr = SAMPLE_RATE;
     const decay = Math.max(0.0005, opts.decay);
     const dur = Math.min(opts.dur != null ? opts.dur : decay * 7, buf.length / sr - startSec);
@@ -98,9 +127,8 @@ function addTone(buf, startSec, opts) {
 
 /**
  * Add a shaped noise burst. mode: "hp" (papery tick) or "lp" (thump).
- * opts: { amp, decay, dur?, attack?, mode?, seed? }
  */
-function addNoise(buf, startSec, opts) {
+function addNoise(buf: Float64Array, startSec: number, opts: NoiseOpts): void {
     const sr = SAMPLE_RATE;
     const decay = Math.max(0.0005, opts.decay);
     const dur = Math.min(opts.dur != null ? opts.dur : decay * 6, buf.length / sr - startSec);
@@ -116,7 +144,7 @@ function addNoise(buf, startSec, opts) {
     for (let i = 0; i < n; i++) {
         const tt = i / sr;
         const x = rnd();
-        let y;
+        let y: number;
         if (isLow) {
             y = prevY + 0.22 * (x - prevY);
         } else {
@@ -130,7 +158,7 @@ function addNoise(buf, startSec, opts) {
 }
 
 // Fade the tail, normalize to MAX_PEAK, and return the float samples.
-function finalize(buf) {
+function finalize(buf: Float64Array): Float64Array {
     const n = buf.length;
     const sr = SAMPLE_RATE;
     const fadeInN = Math.min(n, Math.max(1, Math.round(0.00025 * sr)));
@@ -151,11 +179,11 @@ function finalize(buf) {
 
 // ── 44-byte RIFF/WAVE PCM16 encoder ─────────────────────────────────────────────
 
-function writeAscii(view, offset, text) {
+function writeAscii(view: DataView, offset: number, text: string): void {
     for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i) & 0xff);
 }
 
-function encodeWav(samples, sampleRate) {
+function encodeWav(samples: Float64Array, sampleRate?: number): Uint8Array {
     const sr = sampleRate || SAMPLE_RATE;
     const dataBytes = samples.length * 2;
     const buffer = new ArrayBuffer(WAV_HEADER_BYTES + dataBytes);
@@ -186,9 +214,9 @@ function encodeWav(samples, sampleRate) {
 
 // ── Cue recipes ─────────────────────────────────────────────────────────────────
 
-const RECIPES = {
+const RECIPES: Record<CueName, () => Float64Array> = {
     // 65 ms — dry mechanical click + paper tick.
-    KEY_PRINT_01: function () {
+    KEY_PRINT_01: function (): Float64Array {
         const buf = emptyBuffer(65);
         // Primary key click.
         addNoise(buf, 0, { amp: 0.06, decay: 0.0042, dur: 0.018, seed: 11, mode: "hp" });
@@ -201,7 +229,7 @@ const RECIPES = {
     },
 
     // 90 ms — damped 320 Hz mechanical latch + 1.8 kHz overtone.
-    LATCH_OK: function () {
+    LATCH_OK: function (): Float64Array {
         const buf = emptyBuffer(90);
         addTone(buf, 0, { freq: 320, freqEnd: 296, amp: 0.145, decay: 0.024, attack: 0.0008, pitchTau: 0.03, dur: 0.085 });
         addTone(buf, 0, { freq: 1800, amp: 0.06, decay: 0.009, attack: 0.0005, dur: 0.05 });
@@ -214,7 +242,7 @@ const RECIPES = {
     },
 
     // 220 ms — three staggered crystal partials 1318 Hz / 1976 Hz / 2637 Hz.
-    PEARLESCENT_6: function () {
+    PEARLESCENT_6: function (): Float64Array {
         const buf = emptyBuffer(220);
         // Partial 1: 1318 Hz (with a detuned twin for a slow glass beat).
         addTone(buf, 0, { freq: 1318, amp: 0.085, decay: 0.072, attack: 0.004, dur: 0.21 });
@@ -231,7 +259,7 @@ const RECIPES = {
     },
 
     // 140 ms — two crisp woodblock ticks (2.2 kHz) + 220 Hz pulse.
-    CALL_ATTN: function () {
+    CALL_ATTN: function (): Float64Array {
         const buf = emptyBuffer(140);
         // Tick 1.
         addTone(buf, 0, { freq: 2200, amp: 0.1, decay: 0.0075, attack: 0.0004, dur: 0.05, phase: 0 });
@@ -247,7 +275,7 @@ const RECIPES = {
     },
 
     // 120 ms — damped double thud, 120 Hz then 95 Hz.
-    DROP_ERR: function () {
+    DROP_ERR: function (): Float64Array {
         const buf = emptyBuffer(120);
         // Thud 1.
         addTone(buf, 0, { freq: 120, freqEnd: 108, amp: 0.175, decay: 0.034, attack: 0.001, pitchTau: 0.03, dur: 0.1 });
@@ -263,18 +291,15 @@ const RECIPES = {
 
 // ── Public API ──────────────────────────────────────────────────────────────────
 
-function isCueName(name) {
+function isCueName(name: unknown): name is CueName {
     return typeof name === "string" && Object.prototype.hasOwnProperty.call(RECIPES, name);
 }
 
 /**
  * Synthesize one Printstream cue as a complete WAV file (RIFF/WAVE, PCM16 mono, 22,050 Hz).
  * Unknown names return an empty Uint8Array.
- *
- * @param {string} name one of KEY_PRINT_01, LATCH_OK, PEARLESCENT_6, CALL_ATTN, DROP_ERR
- * @returns {Uint8Array}
  */
-function synthesizeCue(name) {
+function synthesizeCue(name: string): Uint8Array {
     if (!isCueName(name)) return new Uint8Array(0);
     return encodeWav(RECIPES[name](), SAMPLE_RATE);
 }

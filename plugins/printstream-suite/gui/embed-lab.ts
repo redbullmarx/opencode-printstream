@@ -15,15 +15,15 @@
 const EMBED_DEFAULT_WIDTH = 400;
 const EMBED_DEFAULT_HEIGHT = 320;
 
-// Actions the page's buttons post. Keep in sync with init.js handleEmbedPayload().
+// Actions the page's buttons post. Keep in sync with init.ts handleEmbedPayload().
 const EMBED_ACTIONS = {
     polarity: "polarity.flip",
     cycleShader: "shader.cycle",
     playChime: "audio.cue",
     openLab: "lab.open",
-};
+} as const;
 
-const EMBED_CSS = `
+const EMBED_CSS: string = `
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; min-height: 100%; background: #F4F4F1; }
@@ -434,7 +434,7 @@ html[data-theme="dark"], html[data-theme="dark"] body { background: #0B0B0D; }
 `.trim();
 
 // Page script (classic ES5-flavoured JS so it runs in any webview).
-const EMBED_SCRIPT = `
+const EMBED_SCRIPT: string = `
 (function () {
   var root = document.querySelector(".ps-root");
   var statusEl = document.getElementById("ps-status");
@@ -504,11 +504,8 @@ const EMBED_SCRIPT = `
 /**
  * Build the self-contained proof-sheet HTML document for Embeds.CreateAsync({ html }).
  * All styling lives in EMBED_CSS (passed as `css` and injected again via InsertCss).
- *
- * @param {boolean} dark initial polarity (true = BLACK_0, false = WHITE_1)
- * @returns {string} complete HTML document
  */
-function BUILD_EMBED_HTML(dark) {
+function BUILD_EMBED_HTML(dark: boolean): string {
     const theme = dark ? "dark" : "light";
     const lines = [
         "<!doctype html>",

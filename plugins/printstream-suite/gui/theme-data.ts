@@ -1,7 +1,7 @@
 // Printstream // PEARL_6 — theme + palette data (contract 1.23).
 //
 // Pure data module: no host modules and no Node builtins, so it can be required both by
-// the window half (init.js, canvas-art.js, embed-lab.js) and by plain Node for checks.
+// the window half (init.ts, canvas-art.ts, embed-lab.ts) and by plain Node for checks.
 //
 // Two polarities, one calibrated system:
 //   WHITE_1  #F4F4F1  pearl light — matte pearl paper, ink marks
@@ -13,15 +13,50 @@
 
 "use strict";
 
+interface PrintstreamColors {
+    white1: HexColor;
+    white2: HexColor;
+    white3: HexColor;
+    white4: HexColor;
+    white5: HexColor;
+    ink1: HexColor;
+    ink2: HexColor;
+    ink3: HexColor;
+    ink4: HexColor;
+    black0: HexColor;
+    black1: HexColor;
+    black2: HexColor;
+    black3: HexColor;
+    black4: HexColor;
+    chalk1: HexColor;
+    chalk2: HexColor;
+    chalk3: HexColor;
+    chalk4: HexColor;
+    cyan: HexColor;
+    violet: HexColor;
+    orchid: HexColor;
+    rose: HexColor;
+    amber: HexColor;
+    mint: HexColor;
+    violetInk: HexColor;
+    violetInkHover: HexColor;
+}
+
+interface SemanticAuditToken {
+    token: SemanticToken;
+    role: string;
+    note: string;
+}
+
 // ── Core Printstream tokens ─────────────────────────────────────────────────────
 
-const WHITE_1 = "#F4F4F1";
-const BLACK_0 = "#0B0B0D";
+const WHITE_1: HexColor = "#F4F4F1";
+const BLACK_0: HexColor = "#0B0B0D";
 
 // PEARLESCENT_6 — the six-stop prism palette, in order.
-const PRISM_STOPS = ["#5FE3F0", "#B39CFF", "#EE82E6", "#FF8FCB", "#FFD98A", "#7DF0C8"];
+const PRISM_STOPS: HexColor[] = ["#5FE3F0", "#B39CFF", "#EE82E6", "#FF8FCB", "#FFD98A", "#7DF0C8"];
 
-const PRINTSTREAM_COLORS = {
+const PRINTSTREAM_COLORS: PrintstreamColors = {
     // WHITE_1 scale (pearl light)
     white1: WHITE_1,
     white2: "#FFFFFF",
@@ -57,7 +92,7 @@ const PRINTSTREAM_COLORS = {
 };
 
 // Custom tokens appended to v2Overrides so the host can expose them as CSS variables.
-const CUSTOM_HOLO_TOKENS = {
+const CUSTOM_HOLO_TOKENS: Record<string, HexColor> = {
     "printstream-white-1": WHITE_1,
     "printstream-black-0": BLACK_0,
     "printstream-cyan": PRISM_STOPS[0],
@@ -70,7 +105,7 @@ const CUSTOM_HOLO_TOKENS = {
 
 // ── Light variant: WHITE_1 // PEARL ─────────────────────────────────────────────
 
-const LIGHT_OVERRIDES = {
+const LIGHT_OVERRIDES: Record<string, HexColor> = {
     // Legacy v1 Desktop tokens
     "text-stronger": "#0B0B0D",
     "text-strong": "#0B0B0D",
@@ -101,7 +136,7 @@ const LIGHT_OVERRIDES = {
     "syntax-diff-delete": "#C23643",
 };
 
-const LIGHT_V2_OVERRIDES = Object.assign(
+const LIGHT_V2_OVERRIDES: Record<string, HexColor> = Object.assign(
     {
         // Background layers
         "background-bg-base": "#F4F4F1",
@@ -165,13 +200,13 @@ const LIGHT_V2_OVERRIDES = Object.assign(
         "agent-explore-solid": "#B7791F",
         "agent-review-solid": "#0E8F68",
         "agent-writer-solid": "#6D4FD8",
-    },
+    } as Record<string, HexColor>,
     CUSTOM_HOLO_TOKENS
 );
 
 // ── Dark variant: BLACK_0 // VOID ───────────────────────────────────────────────
 
-const DARK_OVERRIDES = {
+const DARK_OVERRIDES: Record<string, HexColor> = {
     // Legacy v1 Desktop tokens
     "text-stronger": "#F4F4F1",
     "text-strong": "#F4F4F1",
@@ -202,7 +237,7 @@ const DARK_OVERRIDES = {
     "syntax-diff-delete": "#FF8FA3",
 };
 
-const DARK_V2_OVERRIDES = Object.assign(
+const DARK_V2_OVERRIDES: Record<string, HexColor> = Object.assign(
     {
         // Background layers
         "background-bg-base": "#0B0B0D",
@@ -266,13 +301,13 @@ const DARK_V2_OVERRIDES = Object.assign(
         "agent-explore-solid": "#FFD98A",
         "agent-review-solid": "#7DF0C8",
         "agent-writer-solid": "#B39CFF",
-    },
+    } as Record<string, HexColor>,
     CUSTOM_HOLO_TOKENS
 );
 
 // ── ThemeSpec (ctx.AddTheme) ────────────────────────────────────────────────────
 
-const PRINTSTREAM_THEME = {
+const PRINTSTREAM_THEME: ThemeSpec = {
     id: "printstream-pearl",
     name: "Printstream // PEARL_6",
     light: {
@@ -313,7 +348,7 @@ const PRINTSTREAM_THEME = {
 
 // ── Semantic tokens audited live with Theme.Resolve(token) ──────────────────────
 
-const SEMANTIC_AUDIT_TOKENS = [
+const SEMANTIC_AUDIT_TOKENS: SemanticAuditToken[] = [
     { token: "bg-base", role: "Base canvas", note: "WHITE_1 pearl / BLACK_0 void window background." },
     { token: "bg-weak", role: "Chassis", note: "Top strip, footer and sidebar chrome." },
     { token: "bg-strong", role: "Title layer", note: "Raised chrome and header blocks." },

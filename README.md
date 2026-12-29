@@ -8,7 +8,7 @@ Full-stack UI extensibility suite for **OpenCode V2** (native **Rune Desktop**, 
 
 - **OpenCode V2** (Desktop Rune **contract 1.23**, TUI V2, Server RPC)
 - **Platforms:** macOS, Windows, Linux, and Web (`wasm32` gracefully degrades WGSL shaders to zero-layer `ColorMatrix` filters)
-- **Verification runtime:** Node.js `>= 20` (and optional Bun for TypeScript/TSX syntax checks)
+- **Verification runtime:** Node.js `>= 22.13` (or Node.js `>= 20` with `Bun` on `PATH` for TypeScript stripping), plus `npm run typecheck` for full `tsc --noEmit` checking
 
 ## What's Included
 
@@ -69,11 +69,18 @@ After installing, in **OpenCode (Rune)**:
 
 ## Verification
 
-Run the zero-dependency verification suite (themes, WCAG AA contrast, Rune bundle limits, `plugin.toml` contract, ES2021 safety, pure-module unit tests, mock Rune host smoke tests, SVG/WGSL/locale audits, TypeScript transpilation via Bun when available, preset/slot parity, secret/path leak hygiene, and an isolated installer smoke test):
+Run the zero-dependency verification suite (`Node.js >= 22.13`, or `Node.js >= 20` with `Bun` — checks themes, WCAG AA contrast, Rune bundle limits, `plugin.toml` contract, ES2021 + erasable TypeScript safety, pure-module unit tests, mock Rune host smoke tests, SVG/WGSL/locale audits, TypeScript transpilation via Bun when available, preset/slot parity, secret/path leak hygiene, and an isolated installer smoke test):
 
 ```sh
 node scripts/verify.mjs
 sh -n scripts/install.sh
+```
+
+Run full TypeScript type-checking across `scripts/verify.mjs`, `plugins/printstream-suite/src/`, and `plugins/printstream-suite/gui/`:
+
+```sh
+npm install --no-audit --no-fund --no-package-lock
+npm run typecheck
 ```
 
 ## Repository Layout

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Zero-dependency verification suite for opencode-printstream (Node >= 20).
+// Zero-dependency verification suite for opencode-printstream (Node >= 22.13, or Node >= 20 with Bun).
 // Validates themes, WCAG AA contrast, Rune GUI bundle limits, plugin.toml,
-// pure JS modules, mock Rune host smoke tests, SVGs, WGSL shaders, locales,
-// TypeScript syntax (via bun if installed), cross-surface parity, and hygiene.
+// pure TS/JS modules, mock Rune host smoke tests, SVGs, WGSL shaders, locales,
+// TypeScript syntax (stripTypeScriptTypes / Bun), cross-surface parity, and hygiene.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import * as nodeModule from "node:module";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -15,11 +16,58 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const GUI_DIR = path.join(ROOT, "plugins", "printstream-suite", "gui");
-const SRC_DIR = path.join(ROOT, "plugins", "printstream-suite", "src");
 
+/** @typedef {{ full: string; rel: string; lstat: fs.Stats }} WalkEntry */
+/** @typedef {{ name: string; ok: boolean; error?: unknown }} CheckResult */
+/** @typedef {{ name: string; scope?: string }} TomlStore */
+/** @typedef {{ id: string; page?: string; title?: string; description?: string; keywords?: string }} TomlSettingsSearch */
+/**
+ * @typedef {{
+ *   id: string;
+ *   name: string;
+ *   version: string;
+ *   contract: string;
+ *   description?: string;
+ *   entry: string;
+ *   app: string;
+ *   os?: string[];
+ *   channels?: string[];
+ *   capabilities?: string[];
+ *   authors?: string[];
+ *   homepage?: string;
+ *   license?: string;
+ *   stores?: TomlStore[];
+ *   settings_search?: TomlSettingsSearch[];
+ *   [key: string]: unknown;
+ * }} TomlManifest
+ */
+/** @typedef {{ Connect: (fn: (...args: any[]) => void) => { Disconnect: () => void }; Fire: (...args: any[]) => void; Version: () => number; size: () => number }} MockSignal */
+/** @typedef {{ Get: () => any; Set: (next: any) => void; Version: () => number; Changed: MockSignal }} MockStoreCell */
+/** @typedef {{ entry: Record<string, unknown>; Withdraw: () => void; withdrawn: boolean }} TrackedHandle */
+
+/** @type {CheckResult[]} */
 const checks = [];
 let failed = 0;
 
+/** @type {boolean | null} */
+let bunAvailableCache = null;
+
+/** @returns {boolean} */
+function hasBun() {
+  if (bunAvailableCache !== null) return bunAvailableCache;
+  try {
+    execFileSync("bun", ["--version"], { stdio: "ignore" });
+    bunAvailableCache = true;
+  } catch {
+    bunAvailableCache = false;
+  }
+  return bunAvailableCache;
+}
+
+/**
+ * @param {string} name
+ * @param {() => void} fn
+ */
 function check(name, fn) {
   try {
     fn();
@@ -29,18 +77,42 @@ function check(name, fn) {
     failed += 1;
     checks.push({ name, ok: false, error: err });
     console.error(`FAIL  ${name}`);
-    console.error(`      ${err && err.stack ? err.stack.split("\n").slice(0, 4).join("\n      ") : err}`);
+    const detail =
+      err instanceof Error && err.stack
+        ? err.stack.split("\n").slice(0, 4).join("\n      ")
+        : String(err);
+    console.error(`      ${detail}`);
   }
 }
 
+/**
+ * @param {string} rel
+ * @returns {string}
+ */
 function readText(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
 
+/**
+ * @param {string} rel
+ * @returns {any}
+ */
 function readJson(rel) {
   return JSON.parse(readText(rel));
 }
 
+/**
+ * @param {unknown} val
+ * @returns {val is Record<string, unknown>}
+ */
+function isRecord(val) {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+/**
+ * @param {string} src
+ * @returns {string}
+ */
 function stripJsoncComments(src) {
   let out = "";
   let inString = false;
@@ -76,6 +148,288 @@ function stripJsoncComments(src) {
   return out.replace(/,\s*([}\]])/g, "$1");
 }
 
+/**
+ * Strip TypeScript syntax so CommonJS GUI modules can execute in `node:vm`.
+ * Uses Node's built-in `stripTypeScriptTypes` (>= 22.13) and falls back to
+ * `Bun.Transpiler` on Node 20..22.12 when `bun` is installed.
+ *
+ * @param {string} code
+ * @param {string} filename
+ * @returns {string}
+ */
+function stripTypeScript(code, filename) {
+  if (filename.endsWith(".js")) return code;
+  const isTsx = filename.endsWith(".tsx");
+  if (!isTsx && !filename.endsWith(".jsx") && typeof nodeModule.stripTypeScriptTypes === "function") {
+    return nodeModule.stripTypeScriptTypes(code, { mode: "strip" });
+  }
+  if (hasBun()) {
+    const loader = isTsx ? "tsx" : filename.endsWith(".jsx") ? "jsx" : "ts";
+    return execFileSync(
+      "bun",
+      [
+        "-e",
+        `const fs=require("fs");const src=fs.readFileSync(0,"utf8");process.stdout.write(new Bun.Transpiler({loader:${JSON.stringify(loader)}}).transformSync(src));`,
+      ],
+      { input: code, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
+    );
+  }
+  throw new Error(
+    `Cannot strip TypeScript types from ${path.relative(ROOT, filename)}: requires Node.js >= 22.13 or Bun on PATH.`
+  );
+}
+
+/**
+ * Lexically strips comments and string/template literals from JS/TS source so
+ * static keyword checks do not false-positive on comments or embedded HTML/CSS.
+ *
+ * @param {string} src
+ * @returns {{ codeOnly: string; noCommentsOrTemplates: string }}
+ */
+function stripCommentsAndStrings(src) {
+  let codeOnly = "";
+  let noCommentsOrTemplates = "";
+  /** @type {number[]} */
+  const templateBraceStack = [];
+  let inTemplate = false;
+  let prevToken = "";
+
+  const REGEX_PRECEDING_WORDS = new Set([
+    "return",
+    "case",
+    "throw",
+    "typeof",
+    "void",
+    "delete",
+    "in",
+    "instanceof",
+    "new",
+    "await",
+    "yield",
+    "else",
+    "do",
+  ]);
+  const REGEX_PRECEDING_CHARS = new Set([
+    "",
+    "(",
+    "[",
+    "{",
+    ",",
+    ";",
+    ":",
+    "=",
+    "?",
+    "!",
+    "&",
+    "|",
+    "^",
+    "~",
+    "+",
+    "-",
+    "*",
+    "%",
+    "<",
+    ">",
+  ]);
+
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inTemplate) {
+      if (ch === "\\") {
+        const esc = src[i + 1] || "";
+        const filler = esc === "\n" ? " \n" : "  ";
+        codeOnly += filler;
+        noCommentsOrTemplates += filler;
+        i += 2;
+        continue;
+      }
+      if (ch === "$" && next === "{") {
+        codeOnly += "${";
+        noCommentsOrTemplates += "${";
+        inTemplate = false;
+        prevToken = "{";
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        templateBraceStack.pop();
+        codeOnly += "`";
+        noCommentsOrTemplates += "`";
+        inTemplate = false;
+        prevToken = "`";
+        i++;
+        continue;
+      }
+      const out = ch === "\n" ? "\n" : " ";
+      codeOnly += out;
+      noCommentsOrTemplates += out;
+      i++;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      codeOnly += "  ";
+      noCommentsOrTemplates += "  ";
+      i += 2;
+      while (i < src.length && src[i] !== "\n") {
+        codeOnly += " ";
+        noCommentsOrTemplates += " ";
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      codeOnly += "  ";
+      noCommentsOrTemplates += "  ";
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+        const out = src[i] === "\n" ? "\n" : " ";
+        codeOnly += out;
+        noCommentsOrTemplates += out;
+        i++;
+      }
+      if (i < src.length) {
+        codeOnly += "  ";
+        noCommentsOrTemplates += "  ";
+        i += 2;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let raw = quote;
+      let blank = quote;
+      i++;
+      while (i < src.length) {
+        const c = src[i];
+        raw += c;
+        if (c === "\\") {
+          const n = src[i + 1] || "";
+          raw += n;
+          blank += n === "\n" ? " \n" : "  ";
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          blank += quote;
+          i++;
+          break;
+        }
+        blank += c === "\n" ? "\n" : " ";
+        i++;
+      }
+      codeOnly += blank;
+      noCommentsOrTemplates += raw;
+      prevToken = quote;
+      continue;
+    }
+
+    if (ch === "`") {
+      templateBraceStack.push(0);
+      inTemplate = true;
+      codeOnly += "`";
+      noCommentsOrTemplates += "`";
+      prevToken = "`";
+      i++;
+      continue;
+    }
+
+    if (
+      ch === "/" &&
+      (REGEX_PRECEDING_CHARS.has(prevToken) || REGEX_PRECEDING_WORDS.has(prevToken))
+    ) {
+      let inClass = false;
+      let blank = "/";
+      i++;
+      while (i < src.length) {
+        const c = src[i];
+        if (c === "\\") {
+          blank += "  ";
+          i += 2;
+          continue;
+        }
+        if (c === "[") {
+          inClass = true;
+        } else if (c === "]" && inClass) {
+          inClass = false;
+        } else if (c === "/" && !inClass) {
+          blank += "/";
+          i++;
+          break;
+        } else if (c === "\n") {
+          blank += "\n";
+          i++;
+          break;
+        }
+        blank += " ";
+        i++;
+      }
+      codeOnly += blank;
+      noCommentsOrTemplates += blank;
+      prevToken = "/";
+      continue;
+    }
+
+    if (ch === "{") {
+      if (templateBraceStack.length > 0) {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+      }
+      codeOnly += ch;
+      noCommentsOrTemplates += ch;
+      prevToken = "{";
+      i++;
+      continue;
+    }
+
+    if (ch === "}") {
+      if (templateBraceStack.length > 0) {
+        const top = templateBraceStack[templateBraceStack.length - 1];
+        if (top === 0) {
+          inTemplate = true;
+        } else {
+          templateBraceStack[templateBraceStack.length - 1] = top - 1;
+        }
+      }
+      codeOnly += ch;
+      noCommentsOrTemplates += ch;
+      prevToken = "}";
+      i++;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let word = ch;
+      i++;
+      while (i < src.length && /[A-Za-z0-9_$]/.test(src[i])) {
+        word += src[i];
+        i++;
+      }
+      codeOnly += word;
+      noCommentsOrTemplates += word;
+      prevToken = word;
+      continue;
+    }
+
+    codeOnly += ch;
+    noCommentsOrTemplates += ch;
+    if (!/\s/.test(ch)) {
+      prevToken = ch;
+    }
+    i++;
+  }
+
+  return { codeOnly, noCommentsOrTemplates };
+}
+
+/**
+ * @param {string} hex
+ * @returns {number}
+ */
 function luminance(hex) {
   const h = hex.replace("#", "").slice(0, 6);
   const [r, g, b] = [0, 2, 4].map((offset) => {
@@ -85,12 +439,23 @@ function luminance(hex) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
 function contrast(a, b) {
   const la = luminance(a);
   const lb = luminance(b);
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
+/**
+ * @param {string} label
+ * @param {string} fg
+ * @param {string} bg
+ * @param {number} [min]
+ */
 function assertContrast(label, fg, bg, min = 4.5) {
   const ratio = contrast(fg, bg);
   assert.ok(
@@ -99,18 +464,17 @@ function assertContrast(label, fg, bg, min = 4.5) {
   );
 }
 
+/**
+ * @param {Record<string, unknown>} base
+ * @param {Record<string, unknown>} [over]
+ * @returns {Record<string, unknown>}
+ */
 function mergeDeep(base, over) {
-  const out = structuredClone(base);
+  const out = /** @type {Record<string, unknown>} */ (structuredClone(base));
   for (const [k, v] of Object.entries(over || {})) {
-    if (
-      v &&
-      typeof v === "object" &&
-      !Array.isArray(v) &&
-      out[k] &&
-      typeof out[k] === "object" &&
-      !Array.isArray(out[k])
-    ) {
-      out[k] = mergeDeep(out[k], v);
+    const cur = out[k];
+    if (isRecord(v) && isRecord(cur)) {
+      out[k] = mergeDeep(cur, v);
     } else {
       out[k] = structuredClone(v);
     }
@@ -118,16 +482,33 @@ function mergeDeep(base, over) {
   return out;
 }
 
+/**
+ * @param {unknown} obj
+ * @param {string} dotted
+ * @returns {unknown}
+ */
 function getPath(obj, dotted) {
-  return dotted.split(".").reduce((acc, k) => (acc && typeof acc === "object" ? acc[k] : undefined), obj);
+  return dotted.split(".").reduce(
+    /** @param {unknown} acc @param {string} k */
+    (acc, k) => (isRecord(acc) ? acc[k] : undefined),
+    obj
+  );
 }
 
-function walkFiles(dir, base = dir, acc = []) {
+/**
+ * @param {string} dir
+ * @param {string} [base]
+ * @param {WalkEntry[]} [acc]
+ * @param {Set<string>} [pruneDirs]
+ * @returns {WalkEntry[]}
+ */
+function walkFiles(dir, base = dir, acc = [], pruneDirs = new Set()) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(base, full);
     if (entry.isDirectory()) {
-      walkFiles(full, base, acc);
+      if (pruneDirs.has(entry.name)) continue;
+      walkFiles(full, base, acc, pruneDirs);
     } else {
       acc.push({ full, rel, lstat: fs.lstatSync(full) });
     }
@@ -135,28 +516,70 @@ function walkFiles(dir, base = dir, acc = []) {
   return acc;
 }
 
+/**
+ * @param {string} dir
+ * @param {string} id
+ * @returns {string}
+ */
+function resolveLocalModule(dir, id) {
+  const direct = path.join(dir, id);
+  if (/\.(?:ts|tsx|js|jsx)$/.test(id) && fs.existsSync(direct)) {
+    return direct;
+  }
+  if (fs.existsSync(direct) && fs.statSync(direct).isFile()) {
+    return direct;
+  }
+  for (const ext of [".ts", ".tsx", ".js", ".jsx"]) {
+    const candidate = `${direct}${ext}`;
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return `${direct}.ts`;
+}
+
+/**
+ * @param {string} absPath
+ * @param {Record<string, unknown>} [mocks]
+ * @param {Record<string, unknown>} [extraGlobals]
+ * @returns {any}
+ */
 function loadCjsIsolated(absPath, mocks = {}, extraGlobals = {}) {
+  /** @type {Map<string, { exports: unknown }>} */
   const cache = new Map();
+
+  /**
+   * @param {string} file
+   * @returns {any}
+   */
   function load(file) {
     const resolved = path.resolve(file);
-    if (cache.has(resolved)) return cache.get(resolved).exports;
+    const cached = cache.get(resolved);
+    if (cached) return cached.exports;
     const dir = path.dirname(resolved);
-    const code = fs.readFileSync(resolved, "utf8");
+    const rawCode = fs.readFileSync(resolved, "utf8");
+    const code = stripTypeScript(rawCode, resolved);
+    /** @type {{ exports: unknown }} */
     const mod = { exports: {} };
     cache.set(resolved, mod);
+
+    /**
+     * @param {string} id
+     * @returns {unknown}
+     */
     const localRequire = (id) => {
       if (Object.prototype.hasOwnProperty.call(mocks, id)) return mocks[id];
       if (id.startsWith(".")) {
-        const target = id.endsWith(".js") ? path.join(dir, id) : path.join(dir, `${id}.js`);
-        return load(target);
+        return load(resolveLocalModule(dir, id));
       }
       throw new Error(`Disallowed require("${id}") in ${path.relative(ROOT, resolved)}`);
     };
+
     const sandbox = {
       module: mod,
       exports: mod.exports,
       require: localRequire,
-      console: extraGlobals.console || console,
+      console: /** @type {Console} */ (extraGlobals.console || console),
       Math,
       Number,
       String,
@@ -186,11 +609,18 @@ function loadCjsIsolated(absPath, mocks = {}, extraGlobals = {}) {
     fn(mod.exports, localRequire, mod);
     return mod.exports;
   }
+
   return load(absPath);
 }
 
+/**
+ * @param {string} src
+ * @returns {TomlManifest}
+ */
 function parseSimpleToml(src) {
+  /** @type {Record<string, any>} */
   const root = {};
+  /** @type {Record<string, any>} */
   let section = root;
   for (const rawLine of src.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -199,6 +629,7 @@ function parseSimpleToml(src) {
     if (arrayHeader) {
       const key = arrayHeader[1];
       if (!Array.isArray(root[key])) root[key] = [];
+      /** @type {Record<string, any>} */
       const item = {};
       root[key].push(item);
       section = item;
@@ -209,7 +640,7 @@ function parseSimpleToml(src) {
     const [, key, rawVal] = kv;
     section[key] = JSON.parse(rawVal);
   }
-  return root;
+  return /** @type {TomlManifest} */ (root);
 }
 
 const HEX_RE = /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/;
@@ -222,7 +653,11 @@ check("JSON/JSONC manifests parse cleanly", () => {
     ".opencode/themes/printstream.json",
     ".opencode/themes/printstream-tui.json",
     "configs/cli.printstream.json",
+    "package.json",
+    "tsconfig.json",
     "plugins/printstream-suite/package.json",
+    "plugins/printstream-suite/tsconfig.json",
+    "plugins/printstream-suite/gui/tsconfig.json",
     "plugins/printstream-suite/gui/locales/en.json",
   ]) {
     readJson(rel);
@@ -250,7 +685,7 @@ check("Desktop theme schema, parity, and WCAG AA contrast", () => {
     assert.ok(v.palette && !v.seeds, `${mode}: must have palette and no seeds`);
     for (const sec of ["palette", "overrides", "v2Overrides"]) {
       for (const [k, val] of Object.entries(v[sec])) {
-        assert.match(val, HEX_RE, `${mode}.${sec}.${k} invalid hex: ${val}`);
+        assert.match(String(val), HEX_RE, `${mode}.${sec}.${k} invalid hex: ${val}`);
       }
     }
     for (const k of Object.keys(v.overrides)) {
@@ -310,10 +745,15 @@ check("TUI V2 theme schema, monotonicity, refs, and WCAG AA contrast", () => {
       assert.ok(typeof hue[alias] === "string" && hue[alias].startsWith("$hue."), `${mode}.hue.${alias} must alias $hue.*`);
     }
 
-    const merged = mergeDeep(tui.base, tui[mode]);
+    const merged = /** @type {Record<string, any>} */ (mergeDeep(tui.base, tui[mode]));
 
+    /**
+     * @param {unknown} val
+     * @param {Set<string>} [seen]
+     * @returns {string}
+     */
     function resolveRef(val, seen = new Set()) {
-      if (typeof val !== "string" || !val.startsWith("$")) return val;
+      if (typeof val !== "string" || !val.startsWith("$")) return String(val);
       assert.ok(!seen.has(val), `Cyclic reference in ${mode}: ${val}`);
       seen.add(val);
       const target = getPath(merged, val.slice(1));
@@ -321,6 +761,10 @@ check("TUI V2 theme schema, monotonicity, refs, and WCAG AA contrast", () => {
       return resolveRef(target, seen);
     }
 
+    /**
+     * @param {Record<string, unknown>} obj
+     * @param {string} [prefix]
+     */
     function walk(obj, prefix = "") {
       for (const [k, v] of Object.entries(obj)) {
         const p = prefix ? `${prefix}.${k}` : k;
@@ -332,7 +776,7 @@ check("TUI V2 theme schema, monotonicity, refs, and WCAG AA contrast", () => {
           } else if (v !== "transparent") {
             assert.match(v, HEX_RE, `${mode}.${p} invalid color: ${v}`);
           }
-        } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        } else if (isRecord(v)) {
           walk(v, p);
         }
       }
@@ -422,12 +866,12 @@ check("plugin.toml contract 1.23 validation and store/settings sync", () => {
   ]);
   for (const c of toml.capabilities || []) assert.ok(validCaps.has(c), `Invalid capability: ${c}`);
 
-  const initSrc = readText("plugins/printstream-suite/gui/init.js");
-  const appSrc = readText("plugins/printstream-suite/gui/app.js");
+  const initSrc = readText(path.posix.join("plugins/printstream-suite/gui", toml.entry));
+  const appSrc = readText(path.posix.join("plugins/printstream-suite/gui", toml.app));
   const combined = initSrc + "\n" + appSrc;
   const tomlStores = (toml.stores || []).map((s) => s.name);
   const codeStores = new Set(
-    [...combined.matchAll(/(?:storeValue|storeMemory|Store\.(?:Value|Memory|SessionValue))\("([a-z][a-z0-9-]*)"/g)].map((m) => m[1])
+    [...combined.matchAll(/(?:storeValue|storeMemory|Store\.(?:Value|Memory|SessionValue))(?:<[^>]+>)?\("([a-z][a-z0-9-]*)"/g)].map((m) => m[1])
   );
   assert.deepEqual(
     tomlStores.filter((s) => !codeStores.has(s)),
@@ -441,38 +885,140 @@ check("plugin.toml contract 1.23 validation and store/settings sync", () => {
   );
 
   for (const entry of toml.settings_search || []) {
-    assert.ok(initSrc.includes(`"${entry.id}"`), `settings_search id not rendered in init.js: ${entry.id}`);
+    assert.ok(initSrc.includes(`"${entry.id}"`), `settings_search id not rendered in ${toml.entry}: ${entry.id}`);
   }
 });
 
-// ── 6. GUI JS syntax checks (CommonJS wrap) ──────────────────────────────────
+/**
+ * Returns true if `codeOnly` (comments and strings already stripped) contains
+ * a TypeScript constructor parameter property (`public`/`private`/`protected`/`readonly`).
+ *
+ * @param {string} codeOnly
+ * @returns {boolean}
+ */
+function hasConstructorParamProperty(codeOnly) {
+  const ctorRe = /(?:^|[^.\w$])constructor\s*\(/g;
+  /** @type {RegExpExecArray | null} */
+  let match;
+  while ((match = ctorRe.exec(codeOnly)) !== null) {
+    const openIdx = codeOnly.indexOf("(", match.index);
+    if (openIdx === -1) continue;
+    let depth = 1;
+    let i = openIdx + 1;
+    while (i < codeOnly.length && depth > 0) {
+      const ch = codeOnly[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      i++;
+    }
+    if (depth !== 0) continue;
+    const paramList = codeOnly.slice(openIdx + 1, i - 1);
 
-check("GUI JS files parse as valid CommonJS", () => {
-  const forbidden = [
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    let angleDepth = 0;
+    let start = 0;
+    /** @type {string[]} */
+    const params = [];
+    for (let j = 0; j < paramList.length; j++) {
+      const ch = paramList[j];
+      const next = paramList[j + 1];
+      const prev = paramList[j - 1];
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (ch === "{") braceDepth++;
+      else if (ch === "}" && braceDepth > 0) braceDepth--;
+      else if (ch === "=" && next === ">") j++;
+      else if (ch === "<" && next !== "<" && next !== "=" && prev !== "<") angleDepth++;
+      else if (ch === ">" && prev !== "=" && prev !== ">" && next !== ">" && angleDepth > 0) angleDepth--;
+      else if (ch === "," && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && angleDepth === 0) {
+        params.push(paramList.slice(start, j));
+        start = j + 1;
+      }
+    }
+    params.push(paramList.slice(start));
+
+    for (const rawParam of params) {
+      const param = rawParam.trim();
+      if (/^(?:(?:public|private|protected|override)\s+)*(?:public|private|protected|readonly)\s+[A-Za-z_$]/.test(param)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ── 6. GUI TS/JS CommonJS & erasable TypeScript checks ───────────────────────
+
+check("GUI TS/JS files parse as valid CommonJS and erasable TypeScript", () => {
+  /** @type {Array<[string, RegExp]>} */
+  const forbiddenCodePatterns = [
     ["Object.hasOwn", /\bObject\.hasOwn\s*\(/],
     [".at()", /\.at\s*\(/],
     ["structuredClone", /\bstructuredClone\s*\(/],
     ["eval()", /\beval\s*\(/],
     ["new Function()", /\bnew\s+Function\s*\(/],
     [
-      "Node builtin require",
-      /\brequire\s*\(\s*["'](?:node:|fs|path|os|child_process|crypto|http|https|net|url|vm)["']\s*\)/,
+      "ESM import statement",
+      /(?:^|[;\n{}])\s*import\s+(?!\s*=)(?:type\s+)?(?:\*|\{|["']|[A-Za-z_$][A-Za-z0-9_$]*(?:\s*,|\s+from\b))/,
+    ],
+    [
+      "dynamic import()",
+      /(?:^|[^.\w$])import\s*\(/,
+    ],
+    [
+      "ESM export statement",
+      /(?:^|[;\n{}])\s*export\s+(?!\s*=)(?:type\s+)?(?:default\b|declare\b|abstract\b|const\b|let\b|var\b|function\b|class\b|interface\b|type\b|enum\b|namespace\b|async\b|\*|\{)/,
     ],
   ];
-  for (const file of fs.readdirSync(GUI_DIR).filter((f) => f.endsWith(".js"))) {
-    const full = path.join(GUI_DIR, file);
-    const src = fs.readFileSync(full, "utf8");
-    new vm.Script(`(function(exports, require, module) {\n${src}\n})`, { filename: full });
-    for (const [label, re] of forbidden) {
-      assert.ok(!re.test(src), `${file}: disallowed ES2021+/unsafe construct (${label})`);
+  /** @type {Array<[string, RegExp]>} */
+  const nonErasableTsPatterns = [
+    ["TS enum", /(?:^|[;\n{}])\s*(?:declare\s+)?(?:const\s+)?enum\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\{/],
+    ["TS namespace", /(?:^|[;\n{}])\s*(?:declare\s+)?namespace\s+[A-Za-z_$][A-Za-z0-9_$]*/],
+    ["TS import =", /(?:^|[;\n{}])\s*import\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=/],
+    ["TS export =", /(?:^|[;\n{}])\s*export\s*=/],
+  ];
+  const nodeBuiltinRequireRe =
+    /\brequire\s*\(\s*["'](?:node:|fs|path|os|child_process|crypto|http|https|net|url|vm)["']\s*\)/;
+
+  const guiScripts = walkFiles(GUI_DIR).filter(
+    (f) => /\.(?:js|jsx|ts|tsx)$/.test(f.rel) && !f.rel.endsWith(".d.ts")
+  );
+  assert.ok(guiScripts.length > 0, "No GUI TS/JS files found");
+
+  for (const f of guiScripts) {
+    const src = fs.readFileSync(f.full, "utf8");
+    const { codeOnly, noCommentsOrTemplates } = stripCommentsAndStrings(src);
+
+    assert.ok(
+      !nodeBuiltinRequireRe.test(noCommentsOrTemplates),
+      `${f.rel}: disallowed ES2021+/unsafe construct (Node builtin require)`
+    );
+    for (const [label, re] of forbiddenCodePatterns) {
+      assert.ok(!re.test(codeOnly), `${f.rel}: disallowed ES2021+/unsafe construct (${label})`);
     }
+    if (f.rel.endsWith(".ts") || f.rel.endsWith(".tsx")) {
+      for (const [label, re] of nonErasableTsPatterns) {
+        assert.ok(!re.test(codeOnly), `${f.rel}: disallowed non-erasable TypeScript construct (${label})`);
+      }
+      assert.ok(
+        !hasConstructorParamProperty(codeOnly),
+        `${f.rel}: disallowed non-erasable TypeScript construct (TS constructor parameter property)`
+      );
+    }
+
+    const jsSrc = stripTypeScript(src, f.full);
+    new vm.Script(`(function(exports, require, module) {\n${jsSrc}\n})`, { filename: f.full });
   }
 });
 
 // ── 7. Pure GUI module unit tests ────────────────────────────────────────────
 
-check("theme-data.js hex validity, parity, and WCAG AA contrast", () => {
-  const td = loadCjsIsolated(path.join(GUI_DIR, "theme-data.js"));
+check("theme-data.ts hex validity, parity, and WCAG AA contrast", () => {
+  const td = loadCjsIsolated(path.join(GUI_DIR, "theme-data.ts"));
   assert.deepEqual(
     Object.keys(td.PRINTSTREAM_THEME.light.overrides).sort(),
     Object.keys(td.PRINTSTREAM_THEME.dark.overrides).sort()
@@ -485,7 +1031,7 @@ check("theme-data.js hex validity, parity, and WCAG AA contrast", () => {
     const v = td.PRINTSTREAM_THEME[mode];
     for (const sec of ["palette", "overrides", "v2Overrides"]) {
       for (const [k, val] of Object.entries(v[sec])) {
-        assert.match(val, HEX_RE, `theme-data ${mode}.${sec}.${k} invalid hex: ${val}`);
+        assert.match(String(val), HEX_RE, `theme-data ${mode}.${sec}.${k} invalid hex: ${val}`);
       }
     }
     const bg = v.v2Overrides["background-bg-base"];
@@ -505,8 +1051,8 @@ check("theme-data.js hex validity, parity, and WCAG AA contrast", () => {
   }
 });
 
-check("canvas-art.js caps, edge cases, and RGBA buffer sizing", () => {
-  const ca = loadCjsIsolated(path.join(GUI_DIR, "canvas-art.js"));
+check("canvas-art.ts caps, edge cases, and RGBA buffer sizing", () => {
+  const ca = loadCjsIsolated(path.join(GUI_DIR, "canvas-art.ts"));
   for (const dark of [false, true]) {
     const ops = ca.buildProofPlateShapes(360, 240, dark, -2, 5);
     assert.ok(ops.length > 0 && ops.length <= 2048, `Shape count out of range: ${ops.length}`);
@@ -532,8 +1078,8 @@ check("canvas-art.js caps, edge cases, and RGBA buffer sizing", () => {
   assert.ok(ca.buildMiniBarcodeShapes(90, 16, "#0B0B0D").length > 0);
 });
 
-check("audio-synth.js RIFF/WAVE headers, lengths, and peak cap", () => {
-  const as = loadCjsIsolated(path.join(GUI_DIR, "audio-synth.js"));
+check("audio-synth.ts RIFF/WAVE headers, lengths, and peak cap", () => {
+  const as = loadCjsIsolated(path.join(GUI_DIR, "audio-synth.ts"));
   assert.equal(as.CUE_NAMES.length, 5);
   for (const cue of as.CUE_NAMES) {
     const bytes = as.synthesizeCue(cue);
@@ -555,8 +1101,8 @@ check("audio-synth.js RIFF/WAVE headers, lengths, and peak cap", () => {
   assert.equal(as.synthesizeCue("UNKNOWN_CUE").length, 0);
 });
 
-check("embed-lab.js HTML/CSS/script build and action consistency", () => {
-  const el = loadCjsIsolated(path.join(GUI_DIR, "embed-lab.js"));
+check("embed-lab.ts HTML/CSS/script build and action consistency", () => {
+  const el = loadCjsIsolated(path.join(GUI_DIR, "embed-lab.ts"));
   const htmlLight = el.BUILD_EMBED_HTML(false);
   const htmlDark = el.BUILD_EMBED_HTML(true);
   assert.ok(htmlLight.includes('data-theme="light"'));
@@ -570,9 +1116,9 @@ check("embed-lab.js HTML/CSS/script build and action consistency", () => {
   }
 });
 
-check("limits-data.js schema, summary counts, and immutable sort", () => {
-  const ld = loadCjsIsolated(path.join(GUI_DIR, "limits-data.js"));
-  const colKeys = ld.LIMITS_COLUMNS.map((c) => c.key);
+check("limits-data.ts schema, summary counts, and immutable sort", () => {
+  const ld = loadCjsIsolated(path.join(GUI_DIR, "limits-data.ts"));
+  const colKeys = ld.LIMITS_COLUMNS.map(/** @param {{ key: string }} c */ (c) => c.key);
   for (const row of ld.LIMITS_ROWS) {
     assert.ok(row.id, "row.id missing");
     for (const k of colKeys) assert.ok(k in row, `row ${row.id} missing column ${k}`);
@@ -589,9 +1135,11 @@ check("limits-data.js schema, summary counts, and immutable sort", () => {
   assert.notEqual(asc[0].id, desc[0].id, "asc and desc should differ");
 });
 
-// ── 8. Mock Rune host smoke tests (app.js + init.js) ─────────────────────────
+// ── 8. Mock Rune host smoke tests (app.ts + init.ts) ─────────────────────────
 
+/** @returns {MockSignal} */
 function createSignal() {
+  /** @type {Set<(...args: any[]) => void>} */
   const listeners = new Set();
   let version = 0;
   return {
@@ -615,6 +1163,10 @@ function createSignal() {
   };
 }
 
+/**
+ * @param {any} initial
+ * @returns {MockStoreCell}
+ */
 function createStoreCell(initial) {
   let value = initial;
   const changed = createSignal();
@@ -629,65 +1181,80 @@ function createStoreCell(initial) {
   };
 }
 
+/**
+ * @param {TrackedHandle[]} list
+ * @returns {(entry: Record<string, unknown>) => TrackedHandle}
+ */
 function createTracker(list) {
   return (entry) => {
-    let withdrawn = false;
+    /** @type {TrackedHandle} */
     const handle = {
       entry,
       Withdraw() {
         handle.withdrawn = true;
-        withdrawn = true;
       },
-      withdrawn,
+      withdrawn: false,
     };
     list.push(handle);
     return handle;
   };
 }
 
-check("Mock Rune host smoke test: gui/app.js", () => {
+check("Mock Rune host smoke test: gui/app.ts", () => {
+  /** @type {TrackedHandle[]} */
   const handles = [];
   const track = createTracker(handles);
+  /** @type {Map<string, MockStoreCell>} */
   const storeMap = new Map();
   const disposing = createSignal();
+  /** @type {any[]} */
   const menubar = [];
+  /** @type {any[]} */
   const mcpTools = [];
+  /** @type {Map<string, unknown>} */
   const contracts = new Map();
   let scheme = "light";
 
+  /** @type {Record<string, unknown>} */
   const services = {
     Theme: {
       IsDark: () => scheme === "dark",
       Scheme: () => scheme,
+      /** @param {string} next */
       SetScheme(next) {
         scheme = next;
       },
       Current: () => ({ id: "printstream", name: "Printstream" }),
     },
     Store: {
+      /** @param {string} name @param {unknown} fallback */
       Value(name, fallback) {
         if (!storeMap.has(name)) storeMap.set(name, createStoreCell(fallback));
         return storeMap.get(name);
       },
     },
     Contracts: {
+      /** @param {string} id @param {unknown} value */
       Provide(id, value) {
         contracts.set(id, value);
         return track({ kind: "contract", id });
       },
     },
     Sessions: { List: () => [{ id: "s1" }] },
-    I18n: { Has: () => false, T: (k) => k },
+    I18n: { Has: () => false, T: (/** @type {string} */ k) => k },
   };
 
   const ctx = {
     id: "printstream-ui",
     Disposing: disposing,
+    /** @param {string} name */
     GetService: (name) => services[name] || null,
+    /** @param {any} spec */
     AddMenubarItem(spec) {
       menubar.push(spec);
       return track({ kind: "menubar", id: spec.id });
     },
+    /** @param {any} spec */
     AddMcpTool(spec) {
       mcpTools.push(spec);
       return track({ kind: "mcp", name: spec.name });
@@ -695,8 +1262,8 @@ check("Mock Rune host smoke test: gui/app.js", () => {
   };
 
   const appDef = loadCjsIsolated(
-    path.join(GUI_DIR, "app.js"),
-    { "@opencode/plugin": { defineApp: (fn) => fn } },
+    path.join(GUI_DIR, "app.ts"),
+    { "@opencode/plugin": { defineApp: (/** @type {any} */ fn) => fn } },
     { console: { log() {}, info() {}, warn() {}, error() {} } }
   );
   appDef(ctx);
@@ -716,27 +1283,41 @@ check("Mock Rune host smoke test: gui/app.js", () => {
   assert.equal(mcpTools[0].call().polarity, "BLACK_0");
 
   disposing.Fire("reload");
-  assert.ok(handles.length > 0 && handles.every((h) => h.withdrawn), "All app.js contributions must withdraw on dispose");
+  assert.ok(handles.length > 0 && handles.every((h) => h.withdrawn), "All app.ts contributions must withdraw on dispose");
 });
 
-check("Mock Rune host smoke test: gui/init.js", () => {
+check("Mock Rune host smoke test: gui/init.ts", () => {
+  /** @type {TrackedHandle[]} */
   const handles = [];
   const track = createTracker(handles);
+  /** @type {Map<string, MockStoreCell>} */
   const storeMap = new Map();
   const disposing = createSignal();
   const themeChanged = createSignal();
   const embedMessage = createSignal();
+  /** @type {Map<string, any>} */
   const slots = new Map();
+  /** @type {Map<string, any>} */
   const panels = new Map();
+  /** @type {Map<string, any>} */
   const windows = new Map();
+  /** @type {any[]} */
   const codeBlocks = [];
+  /** @type {any[]} */
   const mentionProviders = [];
+  /** @type {any[]} */
   const dialogs = [];
+  /** @type {any[]} */
   const popovers = [];
+  /** @type {any[]} */
   const settingsPages = [];
+  /** @type {any[]} */
   const menuItems = [];
+  /** @type {any[]} */
   const commands = [];
+  /** @type {any[]} */
   const mcpTools = [];
+  /** @type {{ shaders: string[]; uniforms: string[]; images: string[] }} */
   const released = { shaders: [], uniforms: [], images: [] };
   let scheme = "light";
   let nextId = 1;
@@ -745,21 +1326,24 @@ check("Mock Rune host smoke test: gui/init.js", () => {
     {},
     {
       get(_target, prop) {
-        return (...args) => ({ type: String(prop), args });
+        return (/** @type {unknown[]} */ ...args) => ({ type: String(prop), args });
       },
     }
   );
 
+  /** @type {Record<string, unknown>} */
   const services = {
     App: {
       ReducedMotion: () => true,
       Route: () => ({ kind: "session", directory: "/workspace" }),
     },
     Store: {
+      /** @param {string} name @param {unknown} fallback */
       Value(name, fallback) {
         if (!storeMap.has(name)) storeMap.set(name, createStoreCell(fallback));
         return storeMap.get(name);
       },
+      /** @param {string} name @param {unknown} fallback */
       Memory(name, fallback) {
         const key = `mem:${name}`;
         if (!storeMap.has(key)) storeMap.set(key, createStoreCell(fallback));
@@ -775,6 +1359,7 @@ check("Mock Rune host smoke test: gui/init.js", () => {
     Theme: {
       IsDark: () => scheme === "dark",
       Scheme: () => scheme,
+      /** @param {string} next */
       SetScheme(next) {
         scheme = next;
         themeChanged.Fire();
@@ -797,16 +1382,21 @@ check("Mock Rune host smoke test: gui/init.js", () => {
     },
     System: { CopyText() {} },
     Shaders: {
+      /** @param {string} rel */
       Load: (rel) => `shader:${rel}`,
       Status: () => "ready",
       Uniforms: () => `u:${nextId++}`,
       SetUniforms: () => true,
+      /** @param {string} target */
       SetWindowShader: (target) => track({ kind: "windowShader", target }),
+      /** @param {string} target */
       SetWindowFilter: (target) => track({ kind: "windowFilter", target }),
+      /** @param {string} id */
       Release: (id) => {
         released.shaders.push(id);
         return true;
       },
+      /** @param {string} id */
       ReleaseUniforms: (id) => {
         released.uniforms.push(id);
         return true;
@@ -815,6 +1405,7 @@ check("Mock Rune host smoke test: gui/init.js", () => {
     Images: {
       CreateSurface: () => `img:${nextId++}`,
       UpdateRgba: () => true,
+      /** @param {string} id */
       Release: (id) => {
         released.images.push(id);
         return true;
@@ -833,57 +1424,72 @@ check("Mock Rune host smoke test: gui/init.js", () => {
       Changed: createSignal(),
     },
     Composer: { Directory: () => "/workspace", InsertText() {}, Focus() {} },
-    I18n: { Has: () => false, T: (k) => k },
+    I18n: { Has: () => false, T: (/** @type {string} */ k) => k },
   };
 
   const ctx = {
     id: "printstream-ui",
     Disposing: disposing,
     CreateSignal: createSignal,
+    /** @param {string} name */
     GetService: (name) => services[name] || null,
+    /** @param {any} spec */
     AddTheme: (spec) => track({ kind: "theme", id: spec.id }),
+    /** @param {any} spec */
     AddSlot: (spec) => {
       slots.set(spec.at, spec);
       return track({ kind: "slot", at: spec.at });
     },
+    /** @param {any} spec */
     AddTitlebarItem: (spec) => track({ kind: "titlebar", id: spec.id }),
+    /** @param {any} spec */
     AddPanel: (spec) => {
       panels.set(spec.id, spec);
       return track({ kind: "panel", id: spec.id });
     },
+    /** @param {any} spec */
     AddWindow: (spec) => {
       windows.set(spec.id, spec);
       return track({ kind: "window", id: spec.id });
     },
+    /** @param {any} spec */
     AddCodeBlock: (spec) => {
       codeBlocks.push(spec);
       return track({ kind: "codeBlock", id: spec.id });
     },
+    /** @param {any} spec */
     AddCodeBlockAction: (spec) => track({ kind: "codeBlockAction", id: spec.id }),
+    /** @param {any} spec */
     AddMentionProvider: (spec) => {
       mentionProviders.push(spec);
       return track({ kind: "mention", id: spec.id });
     },
+    /** @param {any} spec */
     AddDialog: (spec) => {
       dialogs.push(spec);
       return track({ kind: "dialog", id: spec.id });
     },
+    /** @param {any} spec */
     AddPopover: (spec) => {
       popovers.push(spec);
       return track({ kind: "popover", id: spec.id });
     },
+    /** @param {any} spec */
     AddSettingsPage: (spec) => {
       settingsPages.push(spec);
       return track({ kind: "settings", id: spec.id });
     },
+    /** @param {any} spec */
     AddMenuItem: (spec) => {
       menuItems.push(spec);
       return track({ kind: "menuItem", id: spec.id });
     },
+    /** @param {any} spec */
     AddCommand: (spec) => {
       commands.push(spec);
       return track({ kind: "command", id: spec.id });
     },
+    /** @param {any} spec */
     AddMcpTool: (spec) => {
       mcpTools.push(spec);
       return track({ kind: "mcp", name: spec.name });
@@ -894,14 +1500,20 @@ check("Mock Rune host smoke test: gui/init.js", () => {
     get dark() {
       return scheme === "dark";
     },
+    /**
+     * @param {unknown} _key
+     * @param {unknown} _ver
+     * @param {() => unknown} fn
+     */
     Memo: (_key, _ver, fn) => fn(),
+    /** @param {unknown} fn */
     Handler: (fn) => fn,
   };
 
   const initDef = loadCjsIsolated(
-    path.join(GUI_DIR, "init.js"),
+    path.join(GUI_DIR, "init.ts"),
     {
-      "@opencode/plugin": { defineWindow: (fn) => fn },
+      "@opencode/plugin": { defineWindow: (/** @type {any} */ fn) => fn },
       "@opencode/ui": uiMock,
     },
     {
@@ -951,7 +1563,7 @@ check("Mock Rune host smoke test: gui/init.js", () => {
 
   // Tear down and assert every contribution + GPU/surface handle released.
   disposing.Fire("reload");
-  assert.ok(handles.length > 0 && handles.every((h) => h.withdrawn), "All init.js contributions must withdraw on dispose");
+  assert.ok(handles.length > 0 && handles.every((h) => h.withdrawn), "All init.ts contributions must withdraw on dispose");
   assert.equal(released.shaders.length, 2, "Both WGSL shaders must be released");
   assert.equal(released.uniforms.length, 2, "Both uniform blocks must be released");
   assert.equal(released.images.length, 1, "RGBA surface must be released");
@@ -977,9 +1589,9 @@ check("SVG icons sanitized, sized, and all code refs resolve", () => {
     iconFiles.add(f.replace(/\.svg$/, ""));
   }
   const combined =
-    readText("plugins/printstream-suite/gui/init.js") +
+    readText("plugins/printstream-suite/gui/init.ts") +
     "\n" +
-    readText("plugins/printstream-suite/gui/audio-synth.js");
+    readText("plugins/printstream-suite/gui/audio-synth.ts");
   for (const m of combined.matchAll(/printstream-ui:([a-z0-9-]+)/g)) {
     if (m[1] === "printstream-pearl") continue; // theme id, not icon
     assert.ok(iconFiles.has(m[1]), `Missing SVG icon for printstream-ui:${m[1]}`);
@@ -1007,8 +1619,8 @@ check("WGSL shaders size, entrypoint, prelude safety, and pow guards", () => {
 
 check("All tr() / label() keys exist in gui/locales/en.json", () => {
   const en = readJson("plugins/printstream-suite/gui/locales/en.json");
-  const initSrc = readText("plugins/printstream-suite/gui/init.js");
-  const appSrc = readText("plugins/printstream-suite/gui/app.js");
+  const initSrc = readText("plugins/printstream-suite/gui/init.ts");
+  const appSrc = readText("plugins/printstream-suite/gui/app.ts");
   for (const m of initSrc.matchAll(/\btr\("([^"]+)"/g)) {
     assert.ok(m[1] in en, `Missing locale key in en.json: ${m[1]}`);
   }
@@ -1017,19 +1629,19 @@ check("All tr() / label() keys exist in gui/locales/en.json", () => {
   }
 });
 
-// ── 12. Server / TUI TypeScript parse + cross-surface parity ─────────────────
+// ── 12. Server / TUI / GUI TypeScript parse + cross-surface parity ───────────
 
 check("TypeScript/TSX syntax (bun) and cross-surface preset/slot parity", () => {
   const rpcSrc = readText("plugins/printstream-suite/src/rpc.ts");
   const idxSrc = readText("plugins/printstream-suite/src/index.ts");
-  const initSrc = readText("plugins/printstream-suite/gui/init.js");
+  const initSrc = readText("plugins/printstream-suite/gui/init.ts");
 
   const rpcPresetsMatch = rpcSrc.match(/export const PRINTSTREAM_PRESETS = \[([\s\S]*?)\] as const/);
   assert.ok(rpcPresetsMatch, "PRINTSTREAM_PRESETS not found in src/rpc.ts");
   const rpcPresets = [...rpcPresetsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 
-  const guiPresetsMatch = initSrc.match(/const PRESET_ORDER = \[([\s\S]*?)\];/);
-  assert.ok(guiPresetsMatch, "PRESET_ORDER not found in gui/init.js");
+  const guiPresetsMatch = initSrc.match(/const PRESET_ORDER(?:\s*:[^=]+)?\s*=\s*\[([\s\S]*?)\](?:\s*as\s+const)?;/);
+  assert.ok(guiPresetsMatch, "PRESET_ORDER not found in gui/init.ts");
   const guiPresets = [...guiPresetsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(rpcPresets, guiPresets, "Server PRINTSTREAM_PRESETS and GUI PRESET_ORDER must match");
 
@@ -1038,19 +1650,17 @@ check("TypeScript/TSX syntax (bun) and cross-surface preset/slot parity", () => 
   const guiSlotCount = [...initSrc.matchAll(/ctx\.AddSlot\(/g)].length;
   assert.equal(Number(auditGuiSlotsMatch[1]), guiSlotCount, "AUDIT.guiSlots must match ctx.AddSlot count");
 
-  let hasBun = false;
-  try {
-    execFileSync("bun", ["--version"], { stdio: "ignore" });
-    hasBun = true;
-  } catch {
-    hasBun = false;
-  }
-  if (hasBun) {
+  if (hasBun()) {
+    const guiTsFiles = walkFiles(GUI_DIR)
+      .filter((f) => /\.(?:ts|tsx)$/.test(f.rel) && !f.rel.endsWith(".d.ts"))
+      .map((f) => `gui/${f.rel.split(path.sep).join("/")}`);
+    const targets = ["src/rpc.ts", "src/index.ts", "src/tui.tsx", ...guiTsFiles];
     execFileSync(
       "bun",
       [
         "-e",
-        `const fs=require("fs");for(const f of ["src/rpc.ts","src/index.ts","src/tui.tsx"]){const p="plugins/printstream-suite/"+f;new Bun.Transpiler({loader:f.endsWith(".tsx")?"tsx":"ts"}).transformSync(fs.readFileSync(p,"utf8"));}`,
+        `const fs=require("fs");const files=JSON.parse(process.argv[1]);for(const f of files){const p="plugins/printstream-suite/"+f;new Bun.Transpiler({loader:f.endsWith(".tsx")?"tsx":"ts"}).transformSync(fs.readFileSync(p,"utf8"));}`,
+        JSON.stringify(targets),
       ],
       { cwd: ROOT, stdio: "inherit" }
     );
@@ -1079,6 +1689,7 @@ check("Public-repo hygiene, path & secret leak scan", () => {
     "CLAUDE.local.md",
   ]);
   const forbiddenExtRe = /\.(?:pem|key|p12|pfx|crt|secret|swp|swo)$/i;
+  /** @type {Array<[string, RegExp]>} */
   const leakPatterns = [
     ["Local macOS user path", new RegExp("/" + "Users/", "i")],
     ["Local Linux user path", new RegExp("/" + "home/", "i")],
@@ -1123,9 +1734,7 @@ check("Public-repo hygiene, path & secret leak scan", () => {
     "example.net",
   ]);
 
-  const all = walkFiles(ROOT).filter(
-    (f) => !f.rel.startsWith(`.git${path.sep}`) && !f.rel.startsWith(`node_modules${path.sep}`)
-  );
+  const all = walkFiles(ROOT, ROOT, [], new Set([".git", "node_modules"]));
   for (const f of all) {
     assert.ok(!f.lstat.isSymbolicLink(), `Symlink not allowed in repo: ${f.rel}`);
     const parts = f.rel.split(path.sep);

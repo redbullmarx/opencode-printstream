@@ -27,8 +27,8 @@ Include in your report:
 
 This repository enforces the following design invariants (checked automatically by `scripts/verify.mjs`):
 
-- **Rune Desktop GUI plugin (`plugins/printstream-suite/gui/`):** pure ES2021 CommonJS with no Node builtins, no `eval`/`new Function`, and no arbitrary process, filesystem, or network capabilities.
-- **Isolated web embed (`gui/embed-lab.js`):** renders static HTML/CSS in a sandboxed webview and validates bidirectional `postMessage` actions without `innerHTML` injection.
+- **Rune Desktop GUI plugin (`plugins/printstream-suite/gui/`):** pure ES2021 CommonJS (erasable TypeScript) with no Node builtins, no `eval`/`new Function`, and no arbitrary process, filesystem, or network capabilities.
+- **Isolated web embed (`gui/embed-lab.ts`):** renders static HTML/CSS in a sandboxed webview and validates bidirectional `postMessage` actions without `innerHTML` injection.
 - **SVG icons (`gui/icons/*.svg`):** static geometric assets using `currentColor`, with no `<script>`, inline event handlers, external URLs, `data:` URIs, or dangerous embedded elements.
 - **Server RPC (`plugins/printstream-suite/src/rpc.ts`):** closed object schemas (`additionalProperties: false`) for all inputs, outputs, errors, and events.
 - **Installer (`scripts/install.sh`):** pure POSIX `sh` (`set -eu`), validates source files, refuses empty/`/` target paths and self-overwrites, and never modifies files outside the chosen config directory.
